@@ -63,7 +63,7 @@ public class RoutePlannerTests
         linjen leder efter ét segment, der går direkte fra A til D. Det findes ikke, så den crasher. Den kan
         aldrig returnere to segmenter. Så i næste test, skal vi skifte First-koden ud med Dijkstra.
         Okay, shit man. Så jeg skal huske at vi ikke laver en ny test, men at vi laver denne her test til 
-        green. Nemlig ved at ændre i First-koden.  */
+        green. Nemlig ved at ændre i First-koden. */
     }
 
 }

@@ -1,7 +1,22 @@
 namespace TravelTime.PathFinding;
-
+/// <summary>
+/// Plans routes through a road network by finding the route with the lowest total travel time.
+/// </summary>
+/// <remarks>
+/// Currently implemented with Dijkstra's algorithm.
+/// </remarks>
 public static class RoutePlanner
 {
+    /// <summary>
+    /// Finds the route with the lowest total weight from start to goal.
+    /// </summary>
+    /// <param name="graph">The road network to search.</param>
+    /// <param name="start">The node the route starts at.</param>
+    /// <param name="goal">The node the route ends at.</param>
+    /// <returns>
+    /// The segment ids in travel order and their total weight.
+    /// An empty route with weight 0 if start equals goal.
+    /// </returns>
     public static Route ShortestPath(RoadGraph graph, string start, string goal)
     {
         var cost = new Dictionary<string, double> { [start] = 0 };
