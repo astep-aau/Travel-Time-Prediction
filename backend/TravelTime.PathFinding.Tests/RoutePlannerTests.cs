@@ -55,15 +55,7 @@ public class RoutePlannerTests
 
         // Assert
         Assert.Equal(new[] {"s1", "s2"}, route.SegmentIds);
-        Assert.Equal(7, route.TotalWeight); /* Okay husk, at Asserts'ene ikke er en beskrivelse af den kode,
-        der står der nu. De er kravet til den kode, vi skal til at skrive (TDD). Derfor er denne test 3 lavet
-        således at den motiverer os til at ændre vores ShortestPath metode, så Dijkstra bliver implementeret.
-        For lige nu, gav vi ShortestPath, knuderne A og D som start og goal. Derfor burde den returnerer
-        segmenterne s1 og s2 og prisen 7. Men den fejlede, fordi den nuværende kode ikke kan gøre det. First
-        linjen leder efter ét segment, der går direkte fra A til D. Det findes ikke, så den crasher. Den kan
-        aldrig returnere to segmenter. Så i næste test, skal vi skifte First-koden ud med Dijkstra.
-        Okay, shit man. Så jeg skal huske at vi ikke laver en ny test, men at vi laver denne her test til 
-        green. Nemlig ved at ændre i First-koden. */
+        Assert.Equal(7, route.TotalWeight); 
     }
 
 }
