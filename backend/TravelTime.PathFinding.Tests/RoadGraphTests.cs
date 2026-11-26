@@ -1,0 +1,133 @@
+namespace TravelTime.PathFinding.Tests;
+
+public class RoadGraphTests
+{
+    [Theory]
+    [InlineData(-5)]
+    [InlineData(0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void AddSegment_ShouldThrowArgumentOutOfRangeException_WhenWeightIsNotPositiveAndFinite(double weight)
+    {
+        // Arrange
+        var graph = new RoadGraph();
+
+        // Act and assert
+        Assert.Throws<ArgumentOutOfRangeException>(() => graph.AddSegment("s1", "A", "B", weight));
+        Assert.Empty(graph.Segments);
+        Assert.False(graph.ContainsNode("A"));
+        Assert.False(graph.ContainsNode("B"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void AddNode_ShouldThrowArgumentException_WhenIdIsMissing(string? id)
+    {
+        // Arrange
+        var graph = new RoadGraph();
+
+        // Act and assert
+        Assert.ThrowsAny<ArgumentException>(() => graph.AddNode(id!));
+        Assert.ThrowsAny<ArgumentException>(() => graph.AddNode(id!, new GeoCoordinate(39.920, 116.300)));
+    }
+
+    [Theory]
+    [InlineData(null, "A", "B")]
+    [InlineData("", "A", "B")]
+    [InlineData(" ", "A", "B")]
+    [InlineData("s1", null, "B")]
+    [InlineData("s1", "", "B")]
+    [InlineData("s1", " ", "B")]
+    [InlineData("s1", "A", null)]
+    [InlineData("s1", "A", "")]
+    [InlineData("s1", "A", " ")]
+    public void AddSegment_ShouldThrowArgumentException_WhenAnIdIsMissing(string? id, string? from, string? to)
+    {
+        // Arrange
+        var graph = new RoadGraph();
+
+        // Act and assert
+        Assert.ThrowsAny<ArgumentException>(() => graph.AddSegment(id!, from!, to!, 5));
+        Assert.Empty(graph.Segments);
+        Assert.False(graph.ContainsNode("A"));
+        Assert.False(graph.ContainsNode("B"));
+    }
+
+    [Fact]
+    public void AddSegment_ShouldThrowArgumentException_WhenSegmentIdAlreadyExists()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        graph.AddSegment("s1", "A", "B", 5);
+
+        // Act and assert
+        Assert.Throws<ArgumentException>(() => graph.AddSegment("s1", "C", "D", 2));
+        Assert.Equal(new Segment("s1", "A", "B", 5), Assert.Single(graph.Segments));
+        Assert.False(graph.ContainsNode("C"));
+        Assert.False(graph.ContainsNode("D"));
+    }
+
+    [Fact]
+    public void AddNode_ShouldStoreCoordinates_WhenProvided()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        var position = new GeoCoordinate(39.920, 116.300);
+
+        // Act
+        graph.AddNode("A", position);
+
+        // Assert
+        Assert.True(graph.ContainsNode("A"));
+        Assert.Equal(position, graph.NodeCoordinates["A"]);
+    }
+
+    [Fact]
+    public void AddNode_ShouldPreserveCoordinates_WhenNodeAlreadyExistsOrIsAddedWithoutCoordinates()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        graph.AddSegment("s1", "A", "B", 5);
+        var position = new GeoCoordinate(39.920, 116.300);
+
+        // Act
+        graph.AddNode("A", position);
+        graph.AddNode("A", position);
+        graph.AddNode("A");
+
+        // Assert
+        Assert.Equal(position, graph.NodeCoordinates["A"]);
+        Assert.False(graph.NodeCoordinates.ContainsKey("B"));
+    }
+
+    [Fact]
+    public void AddNode_ShouldRejectConflictingCoordinates_WithoutChangingExistingPosition()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        var position = new GeoCoordinate(39.920, 116.300);
+        graph.AddNode("A", position);
+
+        // Act and assert
+        Assert.Throws<ArgumentException>(() => graph.AddNode("A", new GeoCoordinate(39.930, 116.310)));
+        Assert.Equal(position, graph.NodeCoordinates["A"]);
+    }
+
+    [Fact]
+    public void AddSegment_ShouldStoreSegmentAndRegisterBothNodes_WhenDataIsValid()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+
+        // Act
+        graph.AddSegment("s1", "A", "B", 2.5);
+
+        // Assert
+        Assert.Equal(new Segment("s1", "A", "B", 2.5), Assert.Single(graph.Segments));
+        Assert.True(graph.ContainsNode("A"));
+        Assert.True(graph.ContainsNode("B"));
+    }
+}
