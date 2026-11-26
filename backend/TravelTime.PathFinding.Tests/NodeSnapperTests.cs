@@ -3,6 +3,62 @@ namespace TravelTime.PathFinding.Tests;
 public class NodeSnapperTests
 {
     [Fact]
+    public void FindNearest_ShouldReturnZeroDistance_WhenPointMatchesNodeCoordinates()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        var position = new GeoCoordinate(39.92, 116.30);
+        graph.AddNode("A", position);
+        graph.AddSegment("s1", "A", "B", 5);
+
+        // Act
+        var node = NodeSnapper.FindNearest(graph, position, NodeRole.Start, 250);
+
+        // Assert
+        Assert.NotNull(node);
+        Assert.Equal(0, node.DistanceMeters);
+    }
+
+    [Fact]
+    public void FindNearest_ShouldReturnDistanceInMetres_WhenPointAndNodeAreOneDegreeApartAtEquator()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        var firstPosition = new GeoCoordinate(0, 0);
+        var secondPosition = new GeoCoordinate(0, 1);
+        graph.AddNode("A", firstPosition);
+        graph.AddNode("B", secondPosition);
+        graph.AddSegment("s1", "A", "B", 5);
+
+        // Act
+        var start = NodeSnapper.FindNearest(graph, secondPosition, NodeRole.Start, 120_000);
+        var destination = NodeSnapper.FindNearest(graph, firstPosition, NodeRole.Destination, 120_000);
+
+        // Assert
+        Assert.NotNull(start);
+        Assert.NotNull(destination);
+        Assert.InRange(start.DistanceMeters, 111_000, 111_300);
+        Assert.Equal(start.DistanceMeters, destination.DistanceMeters, 6);
+    }
+
+    [Fact]
+    public void FindNearest_ShouldUseShortDistance_WhenPointAndNodeCrossDateLine()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        graph.AddNode("A", new GeoCoordinate(0, -179.999));
+        graph.AddSegment("s1", "A", "B", 5);
+        var position = new GeoCoordinate(0, 179.999);
+
+        // Act
+        var node = NodeSnapper.FindNearest(graph, position, NodeRole.Start, 250);
+
+        // Assert
+        Assert.NotNull(node);
+        Assert.InRange(node.DistanceMeters, 222, 223);
+    }
+
+    [Fact]
     public void FindNearest_ShouldReturnClosestEligibleNodeAndDistance()
     {
         // Arrange

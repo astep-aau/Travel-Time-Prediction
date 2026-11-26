@@ -17,26 +17,4 @@ public readonly record struct GeoCoordinate
         Latitude = latitude;
         Longitude = longitude;
     }
-
-    public double DistanceTo(GeoCoordinate other)
-    {
-        const double earthRadiusMeters = 6_371_000;
-        const double degreesToRadians = Math.PI / 180;
-
-        var latitudeRadians = Latitude * degreesToRadians;
-        var otherLatitudeRadians = other.Latitude * degreesToRadians;
-        var latitudeDifference = (other.Latitude - Latitude) * degreesToRadians;
-        var longitudeDifference = (other.Longitude - Longitude) * degreesToRadians;
-
-        // The Haversine formula estimates straight-line distance along the Earth's surface.
-        var latitudeSine = Math.Sin(latitudeDifference / 2);
-        var longitudeSine = Math.Sin(longitudeDifference / 2);
-        var haversine = latitudeSine * latitudeSine
-            + Math.Cos(latitudeRadians) * Math.Cos(otherLatitudeRadians) * longitudeSine * longitudeSine;
-
-        // Rounding can otherwise put the value just outside the valid range for Asin.
-        haversine = Math.Clamp(haversine, 0, 1);
-
-        return 2 * earthRadiusMeters * Math.Asin(Math.Sqrt(haversine));
-    }
 }

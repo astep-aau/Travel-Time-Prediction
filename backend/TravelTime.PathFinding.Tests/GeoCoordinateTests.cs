@@ -29,46 +29,4 @@ public class GeoCoordinateTests
         // Act and assert
         Assert.Throws<ArgumentOutOfRangeException>(() => new GeoCoordinate(latitude, longitude));
     }
-
-    [Fact]
-    public void DistanceTo_ShouldReturnZero_WhenCoordinatesAreEqual()
-    {
-        // Arrange
-        var coordinate = new GeoCoordinate(39.92, 116.30);
-
-        // Act
-        var distance = coordinate.DistanceTo(coordinate);
-
-        // Assert
-        Assert.Equal(0, distance);
-    }
-
-    [Fact]
-    public void DistanceTo_ShouldReturnMetres_WhenPointsAreOneDegreeApartAtEquator()
-    {
-        // Arrange
-        var start = new GeoCoordinate(0, 0);
-        var destination = new GeoCoordinate(0, 1);
-
-        // Act
-        var distance = start.DistanceTo(destination);
-
-        // Assert
-        Assert.InRange(distance, 111_000, 111_300);
-        Assert.Equal(distance, destination.DistanceTo(start), 6);
-    }
-
-    [Fact]
-    public void DistanceTo_ShouldUseShortDistance_WhenPointsCrossDateLine()
-    {
-        // Arrange
-        var start = new GeoCoordinate(0, 179.999);
-        var destination = new GeoCoordinate(0, -179.999);
-
-        // Act
-        var distance = start.DistanceTo(destination);
-
-        // Assert
-        Assert.InRange(distance, 222, 223);
-    }
 }

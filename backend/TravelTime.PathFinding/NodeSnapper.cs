@@ -32,7 +32,7 @@ public static class NodeSnapper
             if (!eligibleNodeIds.Contains(nodeId))
                 continue;
 
-            var distance = position.DistanceTo(nodePosition);
+            var distance = CalculateDistanceMeters(position, nodePosition);
             if (distance > maxDistanceMeters)
                 continue;
 
@@ -45,5 +45,27 @@ public static class NodeSnapper
         }
 
         return nearest;
+    }
+
+    private static double CalculateDistanceMeters(GeoCoordinate from, GeoCoordinate to)
+    {
+        const double earthRadiusMeters = 6_371_000;
+        const double degreesToRadians = Math.PI / 180;
+
+        var fromLatitudeRadians = from.Latitude * degreesToRadians;
+        var toLatitudeRadians = to.Latitude * degreesToRadians;
+        var latitudeDifference = (to.Latitude - from.Latitude) * degreesToRadians;
+        var longitudeDifference = (to.Longitude - from.Longitude) * degreesToRadians;
+
+        // The Haversine formula estimates straight-line distance along the Earth's surface.
+        var latitudeSine = Math.Sin(latitudeDifference / 2);
+        var longitudeSine = Math.Sin(longitudeDifference / 2);
+        var haversine = latitudeSine * latitudeSine
+            + Math.Cos(fromLatitudeRadians) * Math.Cos(toLatitudeRadians) * longitudeSine * longitudeSine;
+
+        // Rounding can otherwise put the value just outside the valid range for Asin.
+        haversine = Math.Clamp(haversine, 0, 1);
+
+        return 2 * earthRadiusMeters * Math.Asin(Math.Sqrt(haversine));
     }
 }
