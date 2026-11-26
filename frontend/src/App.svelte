@@ -1,89 +1,81 @@
+<!--
+  Mock-UI. Opret et Svelte-projekt og erstat src/App.svelte med denne fil:
+    npm create vite@latest frontend -- --template svelte
+    cd frontend && npm install && npm run dev
+-->
 <script>
-  import svelteLogo from './assets/svelte.svg'
-  import viteLogo from './assets/vite.svg'
-  import heroImg from './assets/hero.png'
-  import Counter from './lib/Counter.svelte'
+  import { onMount } from 'svelte';
+
+  const API = 'http://localhost:8000';
+
+  let places = [];
+  let origin = '';
+  let destination = '';
+  let departureTime = '2026-11-25T08:30';
+  let result = null;
+  let error = null;
+  let loading = false;
+
+  onMount(async () => {
+    const res = await fetch(`${API}/places`);
+    places = await res.json();
+  });
+
+  async function beregnRejsetid() {
+    loading = true;
+    error = null;
+    result = null;
+    try {
+      const res = await fetch(`${API}/travel-time`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ origin, destination, departure_time: departureTime })
+      });
+      if (!res.ok) throw new Error(`Fejl ${res.status}: ${await res.text()}`);
+      result = await res.json();
+    } catch (e) {
+      error = e.message;
+    } finally {
+      loading = false;
+    }
+  }
 </script>
 
-<section id="center">
-  <div class="hero">
-    <img src={heroImg} class="base" width="170" height="179" alt="" />
-    <img src={svelteLogo} class="framework" alt="Svelte logo" />
-    <img src={viteLogo} class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/App.svelte</code> and save to test <code>HMR</code></p>
-  </div>
-  <Counter />
-</section>
+<main>
+  <h1>Rejsetid i Beijing</h1>
 
-<div class="ticks"></div>
+  <label>Fra
+    <select bind:value={origin}>
+      <option value="" disabled>Vælg start</option>
+      {#each places as p}<option value={p}>{p}</option>{/each}
+    </select>
+  </label>
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true">
-      <use href="/icons.svg#documentation-icon"></use>
-    </svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank" rel="noreferrer">
-          <img class="logo" src={viteLogo} alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://svelte.dev/" target="_blank" rel="noreferrer">
-          <img class="button-icon" src={svelteLogo} alt="" />
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true">
-      <use href="/icons.svg#social-icon"></use>
-    </svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li>
-        <a href="https://github.com/vitejs/vite" target="_blank" rel="noreferrer">
-          <svg class="button-icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#github-icon"></use>
-          </svg>
-          GitHub
-        </a>
-      </li>
-      <li>
-        <a href="https://chat.vite.dev/" target="_blank" rel="noreferrer">
-          <svg class="button-icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#discord-icon"></use>
-          </svg>
-          Discord
-        </a>
-      </li>
-      <li>
-        <a href="https://x.com/vite_js" target="_blank" rel="noreferrer">
-          <svg class="button-icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#x-icon"></use>
-          </svg>
-          X.com
-        </a>
-      </li>
-      <li>
-        <a href="https://bsky.app/profile/vite.dev" target="_blank" rel="noreferrer">
-          <svg class="button-icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#bluesky-icon"></use>
-          </svg>
-          Bluesky
-        </a>
-      </li>
-    </ul>
-  </div>
-</section>
+  <label>Til
+    <select bind:value={destination}>
+      <option value="" disabled>Vælg destination</option>
+      {#each places as p}<option value={p}>{p}</option>{/each}
+    </select>
+  </label>
 
-<div class="ticks"></div>
-<section id="spacer"></section>
+  <label>Afgang
+    <input type="datetime-local" bind:value={departureTime} />
+  </label>
+
+  <button on:click={beregnRejsetid} disabled={!origin || !destination || loading}>
+    {loading ? 'Beregner...' : 'Udregn duration for rejsen'}
+  </button>
+
+  {#if error}<p class="error">{error}</p>{/if}
+
+  {#if result}
+    <p><strong>{Math.round(result.travel_time_seconds / 60)} min</strong>
+      ({result.distance_km} km)</p>
+  {/if}
+</main>
+
+<style>
+  main { max-width: 400px; margin: 2rem auto; font-family: sans-serif; display: grid; gap: 0.8rem; }
+  label { display: grid; gap: 0.2rem; }
+  .error { color: crimson; }
+</style>
