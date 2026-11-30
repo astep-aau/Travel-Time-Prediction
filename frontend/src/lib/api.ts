@@ -1,0 +1,30 @@
+// Alle kald til backenden samlet ét sted. Feltnavnene er snake_case, fordi backenden
+// serialiserer JSON sådan (se Program.cs).
+
+// Kan overskrives med VITE_API_URL i en .env-fil, fx når backenden kører på en server
+export const API_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
+
+export type Coordinate = { lat: number; lon: number };
+export type Place = { name: string; location: Coordinate };
+export type Road = { id: string; name: string; points: Coordinate[] };
+export type SnapResult = { road_id: string; road_name: string; point: Coordinate; distance_m: number };
+export type TravelTimeResult = { travel_time_seconds: number; distance_km: number; route: Coordinate[] };
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_URL}${path}`, init);
+  if (!res.ok) throw new Error(`Fejl ${res.status}: ${await res.text()}`);
+  return res.json();
+}
+
+export const getPlaces = () => request<Place[]>('/places');
+
+export const getRoads = () => request<Road[]>('/roads');
+
+export const snapToRoad = (at: Coordinate) => request<SnapResult>(`/snap?lat=${at.lat}&lon=${at.lon}`);
+
+export const getTravelTime = (origin: Coordinate, destination: Coordinate, departureTime: string) =>
+  request<TravelTimeResult>('/travel-time', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ origin, destination, departure_time: departureTime }),
+  });
