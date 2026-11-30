@@ -1,9 +1,6 @@
-// Vejnettet, som kortet tegner, og som pins "snapper" til.
-//
-// Indtil vi får det rigtige map-matchede vejnet fra den anden gruppe, bruger vi
-// RoadNetwork.CreateMock(): en håndfuld forenklede veje omkring de faste steder.
-// Når de rigtige data kommer, skal kun CreateMock() erstattes af en loader;
-// Snap() og endpoints kan blive som de er.
+// The mock road network: a handful of simplified roads around the known places.
+// Used when the API runs without a database. With ROUTING_CONNECTION_STRING set,
+// Program.cs uses OsmRoadNetwork (the real Beijing network) instead.
 
 /// <summary>A named road drawn as a polyline (the points in driving order).</summary>
 record Road(string Id, string Name, List<Coordinate> Points);
@@ -15,9 +12,17 @@ record Road(string Id, string Name, List<Coordinate> Points);
 /// <param name="DistanceM">Distance in meters from the clicked position to <paramref name="Point"/>.</param>
 record SnapResult(string RoadId, string RoadName, Coordinate Point, double DistanceM);
 
-class RoadNetwork(List<Road> roads)
+class RoadNetwork(List<Road> roads) : IRoadNetwork
 {
     public IReadOnlyList<Road> Roads => roads;
+
+    /// <summary>A straight line with a detour factor, timed by the mock prediction.</summary>
+    public TravelEstimate FindRoute(Coordinate origin, Coordinate destination, DateTime departureTime)
+    {
+        var route = MockServices.FindRoute(origin, destination);
+        var seconds = MockServices.Predict(route, departureTime);
+        return new TravelEstimate(route.Points, route.DistanceKm, seconds);
+    }
 
     /// <summary>Finds the point on any road that is closest to <paramref name="position"/>.</summary>
     public SnapResult Snap(Coordinate position)
