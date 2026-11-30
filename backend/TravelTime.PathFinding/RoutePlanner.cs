@@ -19,13 +19,17 @@ public static class RoutePlanner
 
         queue.Enqueue(start, 0);
 
-        while (queue.TryDequeue(out var node, out _))
+        while (queue.TryDequeue(out var node, out var queuedCost))
         {
+            // A cheaper entry may have been queued after this one.
+            if (queuedCost > cost[node])
+                continue;
+
             if (node == destination)
                 break;
 
             // Segments are directed, so only follow edges leaving this node.
-            foreach (var segment in graph.Segments.Where(s => s.From == node))
+            foreach (var segment in graph.GetOutgoingSegments(node))
             {
                 var newCost = cost[node] + segment.Weight;
 

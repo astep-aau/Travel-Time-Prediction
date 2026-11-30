@@ -2,6 +2,36 @@ namespace TravelTime.PathFinding.Tests;
 
 public class RoadGraphTests
 {
+    [Fact]
+    public void GetOutgoingSegments_ShouldReturnOnlySegmentsLeavingTheNode()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        graph.AddSegment("s1", "A", "B", 5);
+        graph.AddSegment("s2", "B", "A", 2);
+        graph.AddSegment("s3", "A", "C", 3);
+
+        // Act
+        var segments = graph.GetOutgoingSegments("A");
+
+        // Assert
+        Assert.Equal(new[] { "s1", "s3" }, segments.Select(segment => segment.Id));
+    }
+
+    [Fact]
+    public void GetOutgoingSegments_ShouldReturnEmpty_WhenNodeHasNoOutgoingSegments()
+    {
+        // Arrange
+        var graph = new RoadGraph();
+        graph.AddSegment("s1", "A", "B", 5);
+
+        // Act
+        var segments = graph.GetOutgoingSegments("B");
+
+        // Assert
+        Assert.Empty(segments);
+    }
+
     [Theory]
     [InlineData(-5)]
     [InlineData(0)]
