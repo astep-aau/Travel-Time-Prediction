@@ -1,6 +1,27 @@
-@TravelTime.Api_HostAddress = http://localhost:5193
+@TravelTime.Api_HostAddress = http://localhost:8000
 
-GET {{TravelTime.Api_HostAddress}}/weatherforecast/
+GET {{TravelTime.Api_HostAddress}}/places
 Accept: application/json
+
+###
+
+GET {{TravelTime.Api_HostAddress}}/roads
+Accept: application/json
+
+###
+
+GET {{TravelTime.Api_HostAddress}}/snap?lat=39.915&lon=116.40
+Accept: application/json
+
+###
+
+POST {{TravelTime.Api_HostAddress}}/travel-time
+Content-Type: application/json
+
+{
+  "origin": { "lat": 39.9075, "lon": 116.3976 },
+  "destination": { "lat": 39.9334, "lon": 116.4547 },
+  "departure_time": "2026-11-25T08:30"
+}
 
 ###
