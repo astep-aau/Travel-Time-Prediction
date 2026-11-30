@@ -1,41 +1,34 @@
 namespace TravelTime.PathFinding;
-/// <summary>
-/// Plans routes through a road network by finding the route with the lowest total travel time.
-/// </summary>
-/// <remarks>
-/// Currently implemented with Dijkstra's algorithm.
-/// </remarks>
+
 public static class RoutePlanner
 {
-    /// <summary>
-    /// Finds the route with the lowest total weight from start to goal.
-    /// </summary>
-    /// <param name="graph">The road network to search.</param>
-    /// <param name="start">The node the route starts at.</param>
-    /// <param name="goal">The node the route ends at.</param>
-    /// <returns>
-    /// The segment ids in travel order and their total weight.
-    /// An empty route with weight 0 if start equals goal.
-    /// </returns>
-    public static Route ShortestPath(RoadGraph graph, string start, string goal)
+    // Uses Dijkstra's algorithm to minimise total travel time.
+    public static Route? ShortestPath(RoadGraph graph, string start, string destination)
     {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        if (!graph.ContainsNode(start))
+            throw new ArgumentException("The start node does not exist in the graph.", nameof(start));
+
+        if (!graph.ContainsNode(destination))
+            throw new ArgumentException("The destination node does not exist in the graph.", nameof(destination));
+
         var cost = new Dictionary<string, double> { [start] = 0 };
         var cameFrom = new Dictionary<string, Segment>();
         var queue = new PriorityQueue<string, double>();
+
         queue.Enqueue(start, 0);
 
-        // Tag hele tiden den billigste knude i køen
         while (queue.TryDequeue(out var node, out _))
         {
-            if (node == goal)
+            if (node == destination)
                 break;
 
-            // Kig på alle segmenter, der går ud fra knuden
+            // Segments are directed, so only follow edges leaving this node.
             foreach (var segment in graph.Segments.Where(s => s.From == node))
             {
                 var newCost = cost[node] + segment.Weight;
 
-                // Ny knude, eller en billigere vej end den kendte? Så opdater
                 if (!cost.TryGetValue(segment.To, out var knownCost) || newCost < knownCost)
                 {
                     cost[segment.To] = newCost;
@@ -45,17 +38,23 @@ public static class RoutePlanner
             }
         }
 
-        // Følg vejen baglæns fra mål til start
+        // An unreachable destination has no route to reconstruct.
+        if (!cost.TryGetValue(destination, out var totalWeight))
+            return null;
+
+        // Walk backwards through the selected segments, then reverse their order.
         var segmentIds = new List<string>();
-        var current = goal;
+        var current = destination;
+
         while (current != start)
         {
             var segment = cameFrom[current];
             segmentIds.Add(segment.Id);
             current = segment.From;
         }
+
         segmentIds.Reverse();
 
-        return new Route(segmentIds, cost[goal]);
+        return new Route(segmentIds, totalWeight);
     }
 }

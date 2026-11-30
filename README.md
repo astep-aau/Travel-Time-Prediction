@@ -1,5 +1,5 @@
 # Travel-Time-Prediction
-Travel time prediction with potential route suggestion feature.
+Travel time prediction on a route from point A to point B.
 
 ## Getting started
 

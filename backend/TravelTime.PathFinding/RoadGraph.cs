@@ -1,33 +1,61 @@
 namespace TravelTime.PathFinding;
-/// <summary>
-/// Stores the Id and Weight of a segment between two connected nodes.
-/// </summary>
-/// <param name="Id">The unique identifier of the segment.</param>
-/// <param name="From">Start node for the segment.</param>
-/// <param name="To">End node for the segment.</param>
-/// <param name="Weight">The historical travel time for driving the segment, in seconds. Must be positive.</param>
+
+// A directed road segment with travel time measured in seconds.
 public record Segment(string Id, string From, string To, double Weight);
-/// <summary>
-/// Represents a road network as a set of one-way segments.
-/// </summary>
+
 public class RoadGraph
 {
-    private readonly List<Segment> _segments = new(); // grafens egen liste over segmenter.
+    // A set stores each node ID only once, even when several segments share it.
+    private readonly HashSet<string> _nodes = new();
+    private readonly List<Segment> _segments = new();
+    private readonly Dictionary<string, GeoCoordinate> _nodeCoordinates = new();
 
-    public IReadOnlyList<Segment> Segments => _segments; // lader andre læse listen.
+    public IReadOnlyList<Segment> Segments => _segments;
+    public IReadOnlyDictionary<string, GeoCoordinate> NodeCoordinates => _nodeCoordinates;
 
     public void AddNode(string id)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+
+        _nodes.Add(id);
     }
-    /// <summary>
-    /// Adds a one-way segment to the graph, driveable from 'from' to 'to' only.
-    /// </summary>
-    /// <param name="id">The unique identifier of the segment.</param>
-    /// <param name="from">Start node for the segment.</param>
-    /// <param name="to">End node for the segment.</param>
-    /// <param name="weight">The historical travel time for driving the segment, in seconds. Must be positive.</param>
+
+    public void AddNode(string id, GeoCoordinate position)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+
+        // One node ID must refer to the same position throughout the graph.
+        if (_nodeCoordinates.TryGetValue(id, out var existingPosition) && existingPosition != position)
+            throw new ArgumentException("The node already has different coordinates.", nameof(position));
+
+        AddNode(id);
+        _nodeCoordinates[id] = position;
+    }
+
+    public bool ContainsNode(string id)
+    {
+        return _nodes.Contains(id);
+    }
+
     public void AddSegment(string id, string from, string to, double weight)
     {
-        _segments.Add(new Segment(id, from, to, weight)); // laver et segment og lægger det i listen.
+        // Validate all values before changing the graph.
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(from);
+        ArgumentException.ThrowIfNullOrWhiteSpace(to);
+
+        // Travel times must be positive seconds; NaN and infinity are invalid.
+        if (!double.IsFinite(weight) || weight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(weight), "Travel time must be finite and greater than zero.");
+
+        // Each ID must identify exactly one segment in the returned route.
+        if (_segments.Any(segment => segment.Id == id))
+            throw new ArgumentException("A segment with this ID already exists in the graph.", nameof(id));
+
+        // Register both endpoints so segments can be added without separate node calls.
+        AddNode(from);
+        AddNode(to);
+
+        _segments.Add(new Segment(id, from, to, weight));
     }
 }
