@@ -15,9 +15,6 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
     policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
-// The frontend still uses mock roads, snapping and prediction.
-builder.Services.AddSingleton(RoadNetwork.CreateMock());
-
 var routingConnectionString = builder.Configuration["ROUTING_CONNECTION_STRING"];
 var routingFallbackSpeed = builder.Configuration["ROUTING_FALLBACK_SPEED_KMH"];
 RoadGraphLoadResult? loadedRoadGraph = null;
@@ -38,6 +35,14 @@ if (!string.IsNullOrWhiteSpace(routingConnectionString) || !string.IsNullOrWhite
 
     // Every request receives this same graph. Finish loading before accepting requests.
     builder.Services.AddSingleton(loadedRoadGraph.Graph);
+
+    // Segment geometry and names, so pins snap to real roads and routes follow their curves.
+    builder.Services.AddSingleton<IRoadNetwork>(await OsmRoadNetwork.LoadAsync(connection, loadedRoadGraph.Graph));
+}
+else
+{
+    // No database: the frontend gets the 10 mock roads, straight-line routes and mock prediction.
+    builder.Services.AddSingleton<IRoadNetwork>(RoadNetwork.CreateMock());
 }
 
 var app = builder.Build();
@@ -60,26 +65,32 @@ app.MapGet("/health", () => new { Status = "ok" });
 
 app.MapGet("/places", () => MockServices.Places);
 
-app.MapGet("/roads", (RoadNetwork network) => network.Roads);
+app.MapGet("/roads", (IRoadNetwork network) => network.Roads);
 
-app.MapGet("/snap", (double lat, double lon, RoadNetwork network) =>
-    network.Snap(new Coordinate(lat, lon)));
+app.MapGet("/snap", IResult (double lat, double lon, IRoadNetwork network) =>
+    network.Snap(new Coordinate(lat, lon)) is { } snapped
+        ? TypedResults.Ok(snapped)
+        : TypedResults.NotFound(new { Error = "No road within 1 km of this point." }))
+.Produces<SnapResult>()
+.Produces(StatusCodes.Status404NotFound);
 
-app.MapPost("/travel-time", IResult (TravelRequest request) =>
+app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network) =>
 {
     if (request.Origin is null || request.Destination is null)
         return TypedResults.BadRequest(new { Error = "origin og destination skal angives som { lat, lon }" });
 
-    var route = MockServices.FindRoute(request.Origin, request.Destination);
-    var seconds = MockServices.Predict(route, request.DepartureTime);
+    var estimate = network.FindRoute(request.Origin, request.Destination, request.DepartureTime);
+    if (estimate is null)
+        return TypedResults.UnprocessableEntity(new { Error = "No route found between these two points." });
 
     return TypedResults.Ok(new TravelResponse(
-        TravelTimeSeconds: (int)Math.Round(seconds),
-        DistanceKm: Math.Round(route.DistanceKm, 2),
-        Route: route.Points));
+        TravelTimeSeconds: (int)Math.Round(estimate.TravelTimeSeconds),
+        DistanceKm: Math.Round(estimate.DistanceKm, 2),
+        Route: estimate.Points));
 })
 .Produces<TravelResponse>()
-.Produces(StatusCodes.Status400BadRequest);
+.Produces(StatusCodes.Status400BadRequest)
+.Produces(StatusCodes.Status422UnprocessableEntity);
 
 var summaries = new[]
 {

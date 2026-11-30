@@ -58,8 +58,8 @@ Start the API from the same terminal after setting these variables:
 dotnet run --project backend/TravelTime.Api/TravelTime.Api.csproj
 ```
 
-Future route endpoints should receive `RoadGraph` through dependency injection and use
-it with `NodeSnapper` and `RoutePlanner`. They must not call the loader for every request.
+Endpoints receive the loaded network through dependency injection and must not call the
+loader for every request. See [How the API snaps and routes](#how-the-api-snaps-and-routes).
 
 For a separate console application, the equivalent manual loading code is:
 
@@ -83,13 +83,49 @@ await using (var connection = await dataSource.OpenConnectionAsync())
 }
 
 var graph = loaded.Graph;
-// Use graph with NodeSnapper.FindNearest and RoutePlanner.ShortestPath.
+// Use graph with RoutePlanner.ShortestPath (and NodeSnapper.FindNearest to pick nodes).
 ```
 
 The loader is in the [routing library](backend/TravelTime.PathFinding/PostgresRoadGraphLoader.cs).
-API endpoints, geocoding and the ML handoff are separate integrations. The resulting weights
+Geocoding and the ML handoff are separate integrations. The resulting weights
 are static historical averages/fallback estimates, not departure-time-dependent predictions.
-The distance from an input coordinate to its snapped node is not included in the travel time.
+
+### How the API snaps and routes
+
+With the routing variables set, the API also loads each segment's geometry and name from
+`osm_edges` ([`OsmRoadNetwork`](backend/TravelTime.Api/OsmRoadNetwork.cs)) and uses the
+real network for `/snap` and `/travel-time`. Without them, it falls back to 10 hand-made
+mock roads ([`RoadNetwork`](backend/TravelTime.Api/RoadNetwork.cs)), straight-line routes
+and a mock prediction. Both implement `IRoadNetwork`, so the endpoints do not change.
+
+Pins snap to a **segment**, not to a node. Travel time exists per segment
+(intersection to intersection), and intersections can be hundreds of meters apart, so
+snapping to the nearest node would move the pin and drop part of the trip.
+
+1. `/snap` projects the clicked point onto the nearest segment geometry. A spatial grid
+   limits the search to nearby segments. Points more than 1 km from every road return 404.
+2. That gives the segment and `t`, how far along it the point lies (0 = start, 1 = end).
+3. `/travel-time` adds the driven part of each end segment to Dijkstra between them,
+   assuming constant speed along a single segment:
+
+   ```text
+   time = (1 - t_origin) * origin_segment.weight
+        + ShortestPath(origin_segment.to, destination_segment.from)
+        + t_destination * destination_segment.weight
+   ```
+
+4. A two-way road is two segments with the same geometry. Both directions are tried at
+   each end (at most four combinations), and the fastest route wins.
+5. When both points lie on the same segment and the destination is ahead of the origin,
+   the route is just that part of the segment.
+
+The returned route follows the segment geometry, and `distance_km` uses `osm_edges.length`.
+`/roads` returns an empty list with the real network: ~311,000 segments are too many for the
+browser, and the map tiles already show the roads. `NodeSnapper` is not used by the API.
+
+Known limitations: the departure time does not affect the result yet, unobserved segments
+use the fallback speed, and on divided roads (two separate one-way carriageways) only the
+nearest carriageway is tried, which can produce a detour.
 
 ### Database integration tests
 
