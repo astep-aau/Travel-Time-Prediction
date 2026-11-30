@@ -36,13 +36,13 @@ class OsmRoadNetwork : IRoadNetwork
     /// <summary>One OSM edge: a one-way piece of road from intersection <c>From</c> to <c>To</c>.</summary>
     /// <param name="Lats">Latitudes of the shape points, in driving order.</param>
     /// <param name="Lons">Longitudes of the shape points, in driving order.</param>
-    sealed record OsmSegment(Segment GraphSegment, string Name, double LengthMeters, double[] Lats, double[] Lons);
+    internal sealed record OsmSegment(Segment GraphSegment, string Name, double LengthMeters, double[] Lats, double[] Lons);
 
     /// <summary>Where a position lands on one segment.</summary>
     /// <param name="Fraction">How far along the segment, from 0 (start) to 1 (end).</param>
     readonly record struct SegmentHit(int Index, double Fraction, Coordinate Point, double DistanceMeters);
 
-    OsmRoadNetwork(RoadGraph graph, OsmSegment[] segments)
+    internal OsmRoadNetwork(RoadGraph graph, OsmSegment[] segments)
     {
         _graph = graph;
         _segments = segments;
