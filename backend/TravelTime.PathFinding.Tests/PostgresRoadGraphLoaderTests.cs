@@ -42,7 +42,8 @@ public class PostgresRoadGraphLoaderTests
         Assert.Equal(20, result.Graph.Segments.Single(segment => segment.Id == "10").Weight);
         Assert.Equal(2, result.Graph.Segments.Single(segment => segment.Id == "11").Weight);
         Assert.Equal(30, result.Graph.Segments.Single(segment => segment.Id == "12").Weight);
-        Assert.Equal(new GeoCoordinate(39.920, 116.300), result.Graph.NodeCoordinates["1"]);
+        Assert.Equal(4, result.Graph.NodeCount);
+        Assert.True(result.Graph.ContainsNode("4"));
     }
 
     [PostgresFact]
@@ -66,20 +67,16 @@ public class PostgresRoadGraphLoaderTests
 
     [PostgresFact]
     [Trait("Category", "Database")]
-    public async Task LoadedGraph_ShouldSnapCoordinatesAndReturnOrderedRoute()
+    public async Task LoadedGraph_ShouldReturnOrderedRouteBetweenKnownNodes()
     {
         // Arrange
         await using var connection = await OpenFixtureAsync();
         var result = await PostgresRoadGraphLoader.LoadAsync(connection, 36);
 
         // Act
-        var start = NodeSnapper.FindNearest(result.Graph, new GeoCoordinate(39.920, 116.300), NodeRole.Start, 250);
-        var destination = NodeSnapper.FindNearest(result.Graph, new GeoCoordinate(39.920, 116.3015), NodeRole.Destination, 250);
+        var route = RoutePlanner.ShortestPath(result.Graph, "1", "3");
 
         // Assert
-        Assert.NotNull(start);
-        Assert.NotNull(destination);
-        var route = RoutePlanner.ShortestPath(result.Graph, start.NodeId, destination.NodeId);
         Assert.NotNull(route);
         Assert.Equal(new[] { "10", "11" }, route.SegmentIds);
         Assert.Equal(22, route.TotalWeight);
@@ -123,15 +120,11 @@ public class PostgresRoadGraphLoaderTests
         {
             await connection.OpenAsync();
             await using var command = new NpgsqlCommand("""
-                CREATE TEMP TABLE osm_nodes (osmid bigint, geometry geometry(Point, 4326));
+                CREATE TEMP TABLE osm_nodes (osmid bigint);
                 CREATE TEMP TABLE osm_edges (fid bigint, u bigint, v bigint, length double precision);
                 CREATE TEMP TABLE trajectories (dataset text, road_points jsonb);
 
-                INSERT INTO osm_nodes VALUES
-                    (1, ST_SetSRID(ST_MakePoint(116.300, 39.920), 4326)),
-                    (2, ST_SetSRID(ST_MakePoint(116.301, 39.920), 4326)),
-                    (3, ST_SetSRID(ST_MakePoint(116.3015, 39.920), 4326)),
-                    (4, ST_SetSRID(ST_MakePoint(116.310, 39.930), 4326));
+                INSERT INTO osm_nodes VALUES (1), (2), (3), (4);
                 INSERT INTO osm_edges VALUES
                     (10, 1, 2, 100), (11, 2, 3, 50), (12, 1, 3, 300),
                     (13, 2, 1, 100), (14, 1, 2, 400);

@@ -61,7 +61,6 @@ public class RoadGraphTests
 
         // Act and assert
         Assert.ThrowsAny<ArgumentException>(() => graph.AddNode(id!));
-        Assert.ThrowsAny<ArgumentException>(() => graph.AddNode(id!, new GeoCoordinate(39.920, 116.300)));
     }
 
     [Theory]
@@ -101,52 +100,6 @@ public class RoadGraphTests
     }
 
     [Fact]
-    public void AddNode_ShouldStoreCoordinates_WhenProvided()
-    {
-        // Arrange
-        var graph = new RoadGraph();
-        var position = new GeoCoordinate(39.920, 116.300);
-
-        // Act
-        graph.AddNode("A", position);
-
-        // Assert
-        Assert.True(graph.ContainsNode("A"));
-        Assert.Equal(position, graph.NodeCoordinates["A"]);
-    }
-
-    [Fact]
-    public void AddNode_ShouldPreserveCoordinates_WhenNodeAlreadyExistsOrIsAddedWithoutCoordinates()
-    {
-        // Arrange
-        var graph = new RoadGraph();
-        graph.AddSegment("s1", "A", "B", 5);
-        var position = new GeoCoordinate(39.920, 116.300);
-
-        // Act
-        graph.AddNode("A", position);
-        graph.AddNode("A", position);
-        graph.AddNode("A");
-
-        // Assert
-        Assert.Equal(position, graph.NodeCoordinates["A"]);
-        Assert.False(graph.NodeCoordinates.ContainsKey("B"));
-    }
-
-    [Fact]
-    public void AddNode_ShouldRejectConflictingCoordinates_WithoutChangingExistingPosition()
-    {
-        // Arrange
-        var graph = new RoadGraph();
-        var position = new GeoCoordinate(39.920, 116.300);
-        graph.AddNode("A", position);
-
-        // Act and assert
-        Assert.Throws<ArgumentException>(() => graph.AddNode("A", new GeoCoordinate(39.930, 116.310)));
-        Assert.Equal(position, graph.NodeCoordinates["A"]);
-    }
-
-    [Fact]
     public void AddSegment_ShouldStoreSegmentAndRegisterBothNodes_WhenDataIsValid()
     {
         // Arrange
@@ -159,5 +112,6 @@ public class RoadGraphTests
         Assert.Equal(new Segment("s1", "A", "B", 2.5), Assert.Single(graph.Segments));
         Assert.True(graph.ContainsNode("A"));
         Assert.True(graph.ContainsNode("B"));
+        Assert.Equal(2, graph.NodeCount);
     }
 }

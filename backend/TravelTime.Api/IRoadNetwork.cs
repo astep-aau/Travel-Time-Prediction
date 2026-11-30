@@ -1,7 +1,4 @@
-// What the endpoints need from a road network. There are two implementations:
-// - RoadNetwork (RoadNetwork.cs): 10 hand-made roads, used when no database is configured.
-// - OsmRoadNetwork (OsmRoadNetwork.cs): the real Beijing network from the aSTEP database.
-// Program.cs registers one of them at startup, so the endpoints don't care which one runs.
+// Program.cs registers OsmRoadNetwork at startup using the aSTEP database.
 
 /// <summary>A road network the API can draw, snap pins to and route on.</summary>
 interface IRoadNetwork
@@ -18,3 +15,7 @@ interface IRoadNetwork
 
 /// <summary>A route to draw, with its length and expected travel time.</summary>
 record TravelEstimate(List<Coordinate> Points, double DistanceKm, double TravelTimeSeconds);
+
+record Road(string Id, string Name, List<Coordinate> Points);
+
+record SnapResult(string RoadId, string RoadName, Coordinate Point, double DistanceM);

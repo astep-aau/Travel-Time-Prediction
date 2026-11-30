@@ -15,7 +15,8 @@ The task installs the locked frontend packages with `npm ci`, restores the .NET 
 The aSTEP migrations and data import must already have run. This project does not create
 or modify the shared dataset tables.
 
-- `osm_nodes.osmid` becomes the node ID; geometry Y/X becomes latitude/longitude.
+- `osm_nodes.osmid` becomes the node ID. Node coordinates are not needed by Dijkstra;
+  segment geometry is loaded separately by `OsmRoadNetwork` for snapping and drawing.
 - `osm_edges.fid` becomes the segment ID; `u` and `v` define its direction.
   Existing reverse and parallel edges retain their own IDs. No reverse edges are invented.
 - `trajectories.road_points` is interpreted as arrays of
@@ -28,17 +29,17 @@ or modify the shared dataset tables.
 - Without usable history, the weight is `length / (fallbackSpeedKmh / 3.6)`.
   The caller must supply a fallback speed. It is an explicit modelling assumption,
   not an observed speed or an automatically selected speed limit.
-- Invalid node coordinates, missing endpoints, and unusable fallback lengths fail the load.
+- Missing endpoints and unusable fallback lengths fail the load.
   `RoadGraphLoadResult` reports how many segments use history and fallback.
 
 The API loads the graph once at startup when the routing environment variables below are set.
-It registers that graph as a singleton: every request can receive the same `RoadGraph`
-through dependency injection without another database load. Startup waits until loading
+It registers `IRoadNetwork` as a singleton that holds the graph, so requests reuse it
+without another database load. Startup waits until loading
 finishes, so concurrent requests cannot trigger duplicate loads. The database connection
 and data source are disposed after loading; the graph remains in application memory.
 
-With neither setting supplied, the API starts without routing. Supplying only one setting,
-invalid settings, or a failed database load prevents startup rather than serving an incomplete graph.
+Both settings are required. Missing or invalid settings, or a failed database load,
+prevent startup. The API always uses the database road network.
 The graph is loaded again after a backend restart, once per running backend process.
 There is no automatic refresh: restart the backend when the underlying data or chosen
 fallback speed changes, and avoid modifying a graph while requests use it.
@@ -83,7 +84,7 @@ await using (var connection = await dataSource.OpenConnectionAsync())
 }
 
 var graph = loaded.Graph;
-// Use graph with RoutePlanner.ShortestPath (and NodeSnapper.FindNearest to pick nodes).
+// Use graph with RoutePlanner.ShortestPath when the start and destination node IDs are known.
 ```
 
 The loader is in the [routing library](backend/TravelTime.PathFinding/PostgresRoadGraphLoader.cs).
@@ -94,9 +95,8 @@ are static historical averages/fallback estimates, not departure-time-dependent 
 
 With the routing variables set, the API also loads each segment's geometry and name from
 `osm_edges` ([`OsmRoadNetwork`](backend/TravelTime.Api/OsmRoadNetwork.cs)) and uses the
-real network for `/snap` and `/travel-time`. Without them, it falls back to 10 hand-made
-mock roads ([`RoadNetwork`](backend/TravelTime.Api/RoadNetwork.cs)), straight-line routes
-and a mock prediction. Both implement `IRoadNetwork`, so the endpoints do not change.
+real network for `/snap` and `/travel-time` through `IRoadNetwork`.
+The API requires these settings and a working database connection to start.
 
 Pins snap to a **segment**, not to a node. Travel time exists per segment
 (intersection to intersection), and intersections can be hundreds of meters apart, so
@@ -121,7 +121,7 @@ snapping to the nearest node would move the pin and drop part of the trip.
 
 The returned route follows the segment geometry, and `distance_km` uses `osm_edges.length`.
 `/roads` returns an empty list with the real network: ~311,000 segments are too many for the
-browser, and the map tiles already show the roads. `NodeSnapper` is not used by the API.
+browser, and the map tiles already show the roads.
 
 Known limitations: the departure time does not affect the result yet, unobserved segments
 use the fallback speed, and on divided roads (two separate one-way carriageways) only the
