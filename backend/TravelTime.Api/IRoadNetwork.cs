@@ -14,7 +14,11 @@ interface IRoadNetwork
 }
 
 /// <summary>A route to draw, with its length and expected travel time.</summary>
-record TravelEstimate(List<Coordinate> Points, double DistanceKm, double TravelTimeSeconds);
+record TravelEstimate(List<Coordinate> Points, double DistanceKm, double TravelTimeSeconds,
+    IReadOnlyList<RouteSegment> Segments);
+
+// Fractions follow the segment's driving direction: 0 is its start and 1 is its end.
+record RouteSegment(string SegmentId, double FromFraction, double ToFraction);
 
 record Road(string Id, string Name, List<Coordinate> Points);
 

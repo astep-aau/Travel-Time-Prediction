@@ -127,6 +127,29 @@ Known limitations: the departure time does not affect the result yet, unobserved
 use the fallback speed, and on divided roads (two separate one-way carriageways) only the
 nearest carriageway is tried, which can produce a detour.
 
+### Segment sequence for ML
+
+`POST /travel-time` also returns `segments` in driving order, for example:
+
+```json
+{
+  "segments": [
+    { "segment_id": "10", "from_fraction": 0.5, "to_fraction": 1.0 },
+    { "segment_id": "11", "from_fraction": 0.0, "to_fraction": 1.0 },
+    { "segment_id": "12", "from_fraction": 0.0, "to_fraction": 0.25 }
+  ]
+}
+```
+
+Each ID is the original `osm_edges.fid`, represented as a string. Fractions measure
+position along the segment in its driving direction, from 0 to 1. The example drives
+the last half of segment 10, all of segment 11, and the first quarter of segment 12.
+Read `segment_id` in array order for the ML segment-ID sequence. Repeated visits to a
+segment are preserved; zero-length traversals are omitted. No movement returns an empty list.
+
+This prepares the routing output for ML. No prediction call is made yet. The future ML
+integration can use this list together with the original request's `departure_time`.
+
 ### Database integration tests
 
 Normal test runs skip the PostgreSQL integration tests unless a connection is supplied:

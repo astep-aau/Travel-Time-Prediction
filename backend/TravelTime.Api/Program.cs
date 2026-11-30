@@ -85,7 +85,8 @@ app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network
     return TypedResults.Ok(new TravelResponse(
         TravelTimeSeconds: (int)Math.Round(estimate.TravelTimeSeconds),
         DistanceKm: Math.Round(estimate.DistanceKm, 2),
-        Route: estimate.Points));
+        Route: estimate.Points,
+        Segments: estimate.Segments));
 })
 .Produces<TravelResponse>()
 .Produces(StatusCodes.Status400BadRequest)
@@ -94,7 +95,8 @@ app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network
 app.Run();
 
 sealed record TravelRequest(Coordinate Origin, Coordinate Destination, DateTime DepartureTime);
-sealed record TravelResponse(int TravelTimeSeconds, double DistanceKm, List<Coordinate> Route);
+sealed record TravelResponse(int TravelTimeSeconds, double DistanceKm, List<Coordinate> Route,
+    IReadOnlyList<RouteSegment> Segments);
 sealed record Coordinate(double Lat, double Lon)
 {
     public bool IsValid() => Lat is >= -90 and <= 90 && Lon is >= -180 and <= 180;
