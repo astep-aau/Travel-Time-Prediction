@@ -145,7 +145,8 @@ class OsmRoadNetwork : IRoadNetwork
             return new TravelEstimate(
                 Points: Slice(start, from.Fraction, to.Fraction),
                 DistanceKm: part * start.LengthMeters / 1000,
-                TravelTimeSeconds: part * start.GraphSegment.Weight);
+                TravelTimeSeconds: part * start.GraphSegment.Weight,
+                Segments: part > 0 ? [new RouteSegment(start.GraphSegment.Id, from.Fraction, to.Fraction)] : []);
         }
 
         var path = RoutePlanner.ShortestPath(_graph, start.GraphSegment.To, end.GraphSegment.From);
@@ -156,19 +157,25 @@ class OsmRoadNetwork : IRoadNetwork
         var points = Slice(start, from.Fraction, 1);
         var meters = (1 - from.Fraction) * start.LengthMeters;
         var seconds = (1 - from.Fraction) * start.GraphSegment.Weight + path.TotalWeight;
+        var segments = new List<RouteSegment>();
+        if (from.Fraction < 1)
+            segments.Add(new RouteSegment(start.GraphSegment.Id, from.Fraction, 1));
 
         foreach (var id in path.SegmentIds)
         {
             var segment = _segments[_indexById[id]];
             AppendSkippingFirst(points, Slice(segment, 0, 1));
             meters += segment.LengthMeters;
+            segments.Add(new RouteSegment(id, 0, 1));
         }
 
         AppendSkippingFirst(points, Slice(end, 0, to.Fraction));
         meters += to.Fraction * end.LengthMeters;
         seconds += to.Fraction * end.GraphSegment.Weight;
+        if (to.Fraction > 0)
+            segments.Add(new RouteSegment(end.GraphSegment.Id, 0, to.Fraction));
 
-        return new TravelEstimate(points, meters / 1000, seconds);
+        return new TravelEstimate(points, meters / 1000, seconds, segments);
     }
 
     // Consecutive pieces share their end point, so drop the duplicate.
