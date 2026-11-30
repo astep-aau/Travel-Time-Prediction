@@ -10,28 +10,15 @@ public class RoadGraph
     private readonly List<Segment> _segments = new();
     private readonly HashSet<string> _segmentIds = new();
     private readonly Dictionary<string, List<Segment>> _outgoingSegments = new();
-    private readonly Dictionary<string, GeoCoordinate> _nodeCoordinates = new();
 
+    public int NodeCount => _nodes.Count;
     public IReadOnlyList<Segment> Segments => _segments;
-    public IReadOnlyDictionary<string, GeoCoordinate> NodeCoordinates => _nodeCoordinates;
 
     public void AddNode(string id)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
         _nodes.Add(id);
-    }
-
-    public void AddNode(string id, GeoCoordinate position)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
-
-        // One node ID must refer to the same position throughout the graph.
-        if (_nodeCoordinates.TryGetValue(id, out var existingPosition) && existingPosition != position)
-            throw new ArgumentException("The node already has different coordinates.", nameof(position));
-
-        AddNode(id);
-        _nodeCoordinates[id] = position;
     }
 
     public bool ContainsNode(string id)

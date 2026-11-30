@@ -26,20 +26,16 @@ public static class PostgresRoadGraphLoader
 
         var graph = new RoadGraph();
 
-        await using (var command = new NpgsqlCommand("SELECT osmid::text, ST_Y(geometry), ST_X(geometry) FROM osm_nodes", connection, transaction))
+        await using (var command = new NpgsqlCommand("SELECT osmid::text FROM osm_nodes", connection, transaction))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                var id = reader.GetString(0);
-                if (reader.IsDBNull(1) || reader.IsDBNull(2))
-                    throw new InvalidDataException($"Node '{id}' has no coordinates.");
-
-                graph.AddNode(id, new GeoCoordinate(reader.GetDouble(1), reader.GetDouble(2)));
+                graph.AddNode(reader.GetString(0));
             }
         }
 
-        if (graph.NodeCoordinates.Count == 0)
+        if (graph.NodeCount == 0)
             throw new InvalidDataException("The database contains no road nodes. Check the aSTEP import.");
 
         var historicalSegments = 0;
