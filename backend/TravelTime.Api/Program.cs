@@ -57,16 +57,26 @@ app.MapGet("/places", () => KnownPlaces.All);
 app.MapGet("/roads", (IRoadNetwork network) => network.Roads);
 
 app.MapGet("/snap", IResult (double lat, double lon, IRoadNetwork network) =>
-    network.Snap(new Coordinate(lat, lon)) is { } snapped
+{
+    var position = new Coordinate(lat, lon);
+    if (!position.IsValid())
+        return TypedResults.BadRequest(new { Error = "Latitude must be between -90 and 90, and longitude between -180 and 180." });
+
+    return network.Snap(position) is { } snapped
         ? TypedResults.Ok(snapped)
-        : TypedResults.NotFound(new { Error = "No road within 1 km of this point." }))
+        : TypedResults.NotFound(new { Error = "No road within 1 km of this point." });
+})
 .Produces<SnapResult>()
+.Produces(StatusCodes.Status400BadRequest)
 .Produces(StatusCodes.Status404NotFound);
 
 app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network) =>
 {
     if (request.Origin is null || request.Destination is null)
         return TypedResults.BadRequest(new { Error = "origin og destination skal angives som { lat, lon }" });
+
+    if (!request.Origin.IsValid() || !request.Destination.IsValid())
+        return TypedResults.BadRequest(new { Error = "Latitude must be between -90 and 90, and longitude between -180 and 180." });
 
     var estimate = network.FindRoute(request.Origin, request.Destination, request.DepartureTime);
     if (estimate is null)
@@ -85,7 +95,10 @@ app.Run();
 
 sealed record TravelRequest(Coordinate Origin, Coordinate Destination, DateTime DepartureTime);
 sealed record TravelResponse(int TravelTimeSeconds, double DistanceKm, List<Coordinate> Route);
-sealed record Coordinate(double Lat, double Lon);
+sealed record Coordinate(double Lat, double Lon)
+{
+    public bool IsValid() => Lat is >= -90 and <= 90 && Lon is >= -180 and <= 180;
+}
 sealed record Place(string Name, Coordinate Location);
 
 static class KnownPlaces
