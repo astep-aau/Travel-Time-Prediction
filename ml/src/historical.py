@@ -1,150 +1,121 @@
 """
-Historical travel-time profiles per road edge and time slot.
+Historical context per segment (report 6.3.3).
 
-For every edge e and slot s (hour of day x weekday/weekend, Beijing time) we store the
-mean pace (seconds per metre) observed in the historical trajectories.
+Observations are grouped by directed segment, day (7 weekdays, or weekday/weekend) and a
+time-of-day interval. For a segment and an entry time the historical duration is taken from
+the first level that has enough observations:
 
-Only interior edges of a trip are used: the first and last edge of a trip are only
-partially driven, so their durations are not reliable.
+  level 0  mean duration of the segment in that day + time interval   (count >= min_count)
+  level 1  overall mean duration of the segment                        (count >= min_count)
+  level 2  segment length / historical average speed of its road type
+  level 3  segment length / fixed average speed (overall historical average)
 
-Sparse cells are smoothed with an empirical-Bayes prior:
-  class_pace[c]          road-class mean pace
-  class_slot_pace[c, s]  road-class mean pace in slot s
-  edge_pace[e]           edge mean pace, shrunk towards class_pace
-  pace[e, s]             edge-slot mean pace, shrunk towards edge_pace[e] * slot_factor[c, s]
+Interval width, day grouping and min_count are chosen on the validation data (tune()).
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
-from preprocessing import N_CLASSES, N_SLOTS, RoadNetwork, TripBatch, time_slot
+import config
+from data_access import RoadNetwork
+from preparation import Traversals, local_time_parts
 
-MIN_SPEED, MAX_SPEED = 0.3, 35.0  # m/s, clip for outliers
-
-
-def interior_observations(batch: TripBatch, net: RoadNetwork):
-    """Per flat edge entry: pace (s/m) for usable interior edges, NaN otherwise, and its slot."""
-    M = len(batch.edge_id)
-    usable = np.ones(M, dtype=bool)
-    usable[batch.edge_ptr[:-1]] = False      # first edge of each trip
-    usable[batch.edge_ptr[1:] - 1] = False   # last edge of each trip
-    e = batch.edge_id
-    valid_id = (e >= 0) & (e < net.n_edges)
-    e_safe = np.where(valid_id, e, 0)
-    length = net.edge_length[e_safe]
-    usable &= valid_id & (length > 0) & (batch.edge_dur > 0)
-    speed = np.divide(length, batch.edge_dur, out=np.zeros(M), where=batch.edge_dur > 0)
-    pace = 1.0 / np.clip(speed, MIN_SPEED, MAX_SPEED)
-    pace[~usable] = np.nan
-    slot = time_slot(batch.edge_enter)
-    return pace, slot
+N_LEVELS = 4
 
 
-class ProfileBuilder:
-    """Accumulates raw sums. Also used during training for leave-one-out features."""
-
-    def __init__(self, net: RoadNetwork, prior_strength: float = 3.0):
+class HistoricalLookup:
+    def __init__(self, net: RoadNetwork, day_mode="dow", interval_min=60, min_count=3):
         self.net = net
-        self.m = prior_strength
-        E = net.n_edges
-        self.es_sum = np.zeros(E * N_SLOTS, dtype=np.float64)
-        self.es_cnt = np.zeros(E * N_SLOTS, dtype=np.int32)
-        self.e_sum = np.zeros(E, dtype=np.float64)
-        self.e_cnt = np.zeros(E, dtype=np.int64)
-        self.cs_sum = np.zeros(N_CLASSES * N_SLOTS, dtype=np.float64)
-        self.cs_cnt = np.zeros(N_CLASSES * N_SLOTS, dtype=np.int64)
-        self._finalized = False
+        self.day_mode, self.interval_min, self.min_count = day_mode, int(interval_min), int(min_count)
+        self.n_days = 7 if day_mode == "dow" else 2
+        self.per_day = 1440 // self.interval_min
+        self.n_slots = self.n_days * self.per_day
 
-    def add(self, batch: TripBatch):
-        pace, slot = interior_observations(batch, self.net)
-        ok = ~np.isnan(pace)
-        e, s, p = batch.edge_id[ok].astype(np.int64), slot[ok], pace[ok]
+    # ------------------------------------------------------------------ fitting
+    def slot_of(self, ts):
+        minute, weekday = local_time_parts(ts)
+        day = weekday if self.day_mode == "dow" else (weekday >= 5).astype(np.int64)
+        return day * self.per_day + minute // self.interval_min
+
+    def fit(self, trav: Traversals):
+        seg, dur = trav.segment.astype(np.int64), trav.duration
+        keys = seg * self.n_slots + self.slot_of(trav.entry_ts)
+        self.keys, inv = np.unique(keys, return_inverse=True)
+        self.key_sum = np.bincount(inv, weights=dur)
+        self.key_cnt = np.bincount(inv).astype(np.int64)
         E = self.net.n_edges
-        self.es_sum += np.bincount(e * N_SLOTS + s, weights=p, minlength=E * N_SLOTS)
-        self.es_cnt += np.bincount(e * N_SLOTS + s, minlength=E * N_SLOTS).astype(np.int32)
-        self.e_sum += np.bincount(e, weights=p, minlength=E)
-        self.e_cnt += np.bincount(e, minlength=E)
-        c = self.net.edge_class[e].astype(np.int64)
-        self.cs_sum += np.bincount(c * N_SLOTS + s, weights=p, minlength=N_CLASSES * N_SLOTS)
-        self.cs_cnt += np.bincount(c * N_SLOTS + s, minlength=N_CLASSES * N_SLOTS)
-        self._finalized = False
+        self.seg_sum = np.bincount(seg, weights=dur, minlength=E)
+        self.seg_cnt = np.bincount(seg, minlength=E).astype(np.int64)
+        length = self.net.length[seg]
+        cls = self.net.road_class[seg].astype(np.int64)
+        C = len(config.HIGHWAY_CLASSES)
+        cl_len = np.bincount(cls, weights=length, minlength=C)
+        cl_dur = np.bincount(cls, weights=dur, minlength=C)
+        self.class_speed = np.where(cl_dur > 0, cl_len / np.maximum(cl_dur, 1e-9), np.nan)
+        self.fixed_speed = float(length.sum() / dur.sum())  # m/s
+        return self
 
-    def _finalize_priors(self):
-        m = self.m
-        cs_sum = self.cs_sum.reshape(N_CLASSES, N_SLOTS)
-        cs_cnt = self.cs_cnt.reshape(N_CLASSES, N_SLOTS)
-        self.global_pace = cs_sum.sum() / max(cs_cnt.sum(), 1)
-        self.class_pace = (cs_sum.sum(1) + m * self.global_pace) / (cs_cnt.sum(1) + m)
-        self.class_slot_pace = (cs_sum + m * self.class_pace[:, None]) / (cs_cnt + m)
-        self.slot_factor = self.class_slot_pace / self.class_pace[:, None]
-        self._finalized = True
-
-    def pace_at(self, e, s, own_pace=None, own_slot=None):
+    # ------------------------------------------------------------------ lookup
+    def lookup(self, seg, ts, own_duration=None):
         """
-        Smoothed pace for (edge, slot) pairs.
-        own_pace/own_slot: the trip's own observation on that edge (NaN if none); it is
-        removed from the sums, giving leave-one-out estimates for training trips.
-        Returns (pace, edge-slot observation count, edge mean pace).
+        Returns (historical duration s, fallback level 0-3, slot count, segment count).
+        own_duration: for training rows, the row's own duration is removed from the sums
+        (leave-one-out), so a training example never sees its own target.
         """
-        if not self._finalized:
-            self._finalize_priors()
-        m = self.m
-        e = np.asarray(e, dtype=np.int64)
-        s = np.asarray(s, dtype=np.int64)
-        flat = e * N_SLOTS + s
-        es_s, es_c = self.es_sum[flat].copy(), self.es_cnt[flat].astype(np.float64)
-        e_s, e_c = self.e_sum[e].copy(), self.e_cnt[e].astype(np.float64)
-        if own_pace is not None:
-            has = ~np.isnan(own_pace)
-            own = np.where(has, own_pace, 0.0)
-            e_s -= own
-            e_c -= has
-            same = has & (own_slot == s)
-            es_s -= np.where(same, own, 0.0)
-            es_c -= same
-        c = self.net.edge_class[e]
-        edge_pace = (e_s + m * self.class_pace[c]) / (e_c + m)
-        prior = edge_pace * self.slot_factor[c, s]
-        pace = (es_s + m * prior) / (es_c + m)
-        return pace, es_c, edge_pace
+        seg = np.asarray(seg, dtype=np.int64)
+        keys = seg * self.n_slots + self.slot_of(ts)
+        idx = np.searchsorted(self.keys, keys)
+        idx_c = np.minimum(idx, len(self.keys) - 1)
+        found = self.keys[idx_c] == keys
+        s1 = np.where(found, self.key_sum[idx_c], 0.0)
+        c1 = np.where(found, self.key_cnt[idx_c], 0)
+        s2, c2 = self.seg_sum[seg].copy(), self.seg_cnt[seg].copy()
+        if own_duration is not None:
+            s1, c1 = s1 - own_duration, c1 - 1
+            s2, c2 = s2 - own_duration, c2 - 1
+        L = self.net.length[seg]
+        v3 = L / self.class_speed[self.net.road_class[seg]]
+        v4 = L / self.fixed_speed
+        level = np.where(c1 >= self.min_count, 0,
+                         np.where(c2 >= self.min_count, 1, np.where(np.isfinite(v3), 2, 3)))
+        value = np.select(
+            [level == 0, level == 1, level == 2],
+            [s1 / np.maximum(c1, 1), s2 / np.maximum(c2, 1), v3], default=v4)
+        return value, level, np.maximum(c1, 0), np.maximum(c2, 0)
 
-    def build(self) -> "EdgeProfile":
-        if not self._finalized:
-            self._finalize_priors()
-        E = self.net.n_edges
-        e = np.repeat(np.arange(E), N_SLOTS)
-        s = np.tile(np.arange(N_SLOTS), E)
-        pace, cnt, edge_pace = self.pace_at(e, s)
-        return EdgeProfile(
-            pace=pace.reshape(E, N_SLOTS).astype(np.float32),
-            count=np.minimum(cnt, 65535).reshape(E, N_SLOTS).astype(np.uint16),
-            edge_pace=edge_pace.reshape(E, N_SLOTS)[:, 0].astype(np.float32),
-            class_slot_pace=self.class_slot_pace.astype(np.float32),
-        )
-
-
-class EdgeProfile:
-    """Final smoothed profile used at prediction time."""
-
-    def __init__(self, pace, count, edge_pace, class_slot_pace):
-        self.pace = pace                    # (E, 48) s/m
-        self.count = count                  # (E, 48) observations
-        self.edge_pace = edge_pace          # (E,)    s/m
-        self.class_slot_pace = class_slot_pace  # (C, 48)
-
-    def pace_at(self, e, s):
-        return self.pace[e, s].astype(np.float64), self.count[e, s].astype(np.float64), \
-            self.edge_pace[e].astype(np.float64)
-
-    def edge_times(self, net: RoadNetwork, slot: int):
-        """Expected full traversal time (s) of every edge in the given slot."""
-        return self.pace[:, slot].astype(np.float64) * net.edge_length
-
+    # ------------------------------------------------------------------ storage
     def save(self, path):
-        np.savez_compressed(path, pace=self.pace, count=self.count, edge_pace=self.edge_pace,
-                            class_slot_pace=self.class_slot_pace)
+        np.savez_compressed(
+            path, keys=self.keys, key_sum=self.key_sum, key_cnt=self.key_cnt, seg_sum=self.seg_sum,
+            seg_cnt=self.seg_cnt, class_speed=self.class_speed, fixed_speed=self.fixed_speed,
+            settings=json.dumps({"day_mode": self.day_mode, "interval_min": self.interval_min,
+                                 "min_count": self.min_count}))
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, net):
         z = np.load(path)
-        return cls(z["pace"], z["count"], z["edge_pace"], z["class_slot_pace"])
+        h = cls(net, **json.loads(str(z["settings"])))
+        for k in ["keys", "key_sum", "key_cnt", "seg_sum", "seg_cnt", "class_speed"]:
+            setattr(h, k, z[k])
+        h.fixed_speed = float(z["fixed_speed"])
+        return h
+
+
+def tune(net, train: Traversals, valid: Traversals, log=print):
+    """Grid search of day grouping x interval x min_count on validation MAE (seconds per segment)."""
+    results = []
+    for day_mode in config.HIST_DAY_MODES:
+        for interval in config.HIST_INTERVALS_MIN:
+            h = HistoricalLookup(net, day_mode, interval).fit(train)
+            for mc in config.HIST_MIN_COUNTS:
+                h.min_count = mc
+                pred, level, _, _ = h.lookup(valid.segment, valid.entry_ts)
+                mae = float(np.mean(np.abs(pred - valid.duration)))
+                results.append({"day_mode": day_mode, "interval_min": interval, "min_count": mc,
+                                "valid_MAE_s": mae, "share_level0": float(np.mean(level == 0))})
+                log(f"  hist {day_mode:8s} {interval:4d} min  min_count {mc:2d}: MAE {mae:6.2f} s, "
+                    f"{100 * results[-1]['share_level0']:.0f}% from segment+time group")
+    best = min(results, key=lambda r: r["valid_MAE_s"])
+    return best, results

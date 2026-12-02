@@ -1,5 +1,8 @@
-pandas
 numpy
+pandas
 scikit-learn
 joblib
 matplotlib
+psycopg[binary]
+fastapi
+uvicorn

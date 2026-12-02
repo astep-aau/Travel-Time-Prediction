@@ -1,76 +1,102 @@
-# ML: travel-time prediction (Beijing)
+# ML: travel-time prediction
 
-This part trains the model and predicts how long a given route takes. Finding the route is handled by another part of the project; it hands a route to `predict_edges()`.
+Implements chapter 6 of the report. The route comes from the C# route planner (Dijkstra). This
+component predicts the travel time of every segment on that route with a neural network and adds
+them up (equation 2.1, section 6.6.2). The website shows only the total.
 
-## Files
+## Files (`src/`)
 
-| file | what it does |
-|---|---|
-| `src/preprocessing.py` | Reads the road network shapefiles and the trajectory CSVs. Contains the **placeholder `iter_matched_data()`** for the other group's map-matched data. |
-| `src/historical.py` | Builds the historical profile: mean pace (s/m) per road edge for each hour, weekdays and weekends separately. Sparse edges are smoothed towards their road type. |
-| `src/features.py` | Turns a route into 26 numbers (historical time, length, road-type shares, intersections, hour, weekday, ...). |
-| `src/train.py` | Builds the profile, trains a `HistGradientBoostingRegressor`, evaluates on valid/test, saves `models/`. |
-| `src/predict.py` | `TravelTimePredictor.predict_edges(route, ...)` returns the predicted travel time. `edge_times(departure)` returns the expected time of every edge, which the routing algorithm can use as weights. |
+| file | report | what it does |
+|---|---|---|
+| `config.py` | | All settings and modelling choices: split dates, candidate grids, cleaning thresholds |
+| `data_access.py` | Data Access (4.2.4) | Reads the road network and trajectories from PostgreSQL (read-only), or from the csv files |
+| `preparation.py` | 6.3.1, 6.3.4 | Trims each trip to its own time window, cleans the data, splits it by date, extracts segment traversals |
+| `historical.py` | 6.3.3 | Historical mean per segment × day × time interval, with the fallback chain |
+| `features.py` | 6.3.2 | Segment features, standardised with training statistics |
+| `models.py` | 6.2, 6.4, 6.5 | Neural network (SGD, early stopping on validation) and the models it is compared with |
+| `route.py` | 6.6.2 | Route prediction with entry times that move forward segment by segment |
+| `train.py` | Training (fig. 6.1) | The five steps: preparation → features → fitting → selection → evaluation |
+| `predict.py` | Computation | Loads the latest model set and predicts a route |
+| `api.py` | System Interface | REST endpoint that the C# backend calls |
 
-## Setup and training
+## Training
 
-```bash
+```powershell
 cd ml
-python -m venv .venv && .venv\Scripts\activate      # Windows
+.venv\Scripts\activate
 pip install -r requirements.txt
 cd src
-python train.py --data-dir "C:/.../DRPK_data/bj_data" --train-file traj_train_100.csv
+$env:PGPASSWORD = "<database password>"      # never commit it
+python data_access.py --check                # checks the database formats (seconds)
+python train.py --quick                      # small run to check that everything works (~5 min)
+python train.py                              # the real run
+python train.py --split random               # comparison run for the report (optional)
 ```
 
-The map folder defaults to `<data-dir>/map` (or set `--map-dir`). Outputs go to `ml/models/`: `network.npz`, `profile.npz`, `model.joblib`, `meta.json` and `evaluation.png`. Add `ml/models/` to `.gitignore` because the files total about 60 MB. Training with `traj_train_100` takes about 3 min.
+The default connection is `host=localhost port=5432 dbname=data user=postgres`. Override it with
+`$env:TTP_DB = "host=... port=... dbname=... user=..."`.
 
-## Prediction
+* The first run reads about 3 million trips from the database, which can take several minutes. They
+  are then cached in `models/cache/`, so later runs start immediately. Use `--refresh-cache` after
+  the data changes.
+* Expect roughly 6–8 GB of RAM to be used. If memory runs out, use `--max-trips 500000`, which caps
+  the number of trips per dataset.
+* Without the database: `python train.py --source csv --data-dir "C:\...\bj_data"`.
+* To train on the map-matching group's data instead, see *Switching to the map-matched data* below.
 
-The route is given as:
-* `edge_ids`: road edge ids (`fid` in `edges.dbf`) in driving order
-* `start_off`: metres from the start node of the first edge to where the trip starts
-* `end_off`: metres from the start node of the last edge to where the trip ends (default: end of the edge)
+Each run creates a versioned model set in `models/<run id>/`:
 
-```python
-from predict import TravelTimePredictor
-p = TravelTimePredictor()
-p.predict_edges([90593, 92133, 69829], start_off=50, end_off=20, departure="2026-12-01T08:30")
-# {'predicted_travel_time_s': ..., 'historical_baseline_s': ..., 'distance_m': ..., 'departure_beijing': ...}
+* `model.joblib`, `historical.npz`, `features.json`, `network.npz`: the model set the service loads
+* `meta.json`: all settings and results
+* `report_notes.md`: the numbers and decisions for the report, generated by the run
+* `evaluation.png`: results per model, and error by hour of day
+* `train.log`: the full log
+
+`models/LATEST` names the model set the service uses (only date-split runs are marked LATEST). The
+whole `models/` folder is git-ignored.
+
+## Switching to the map-matched data
+
+By default, training reads `public.trajectories`. To train on the map-matching group's output in
+`map_matching.matched_trajectories` instead, run:
+
+```powershell
+python data_access.py --check          # last line must say: has rows: True
+python train.py --source db-matched
 ```
 
-```bash
-python predict.py --edges 90593,92133,69829,69831,140810 --start-off 50 --end-off 20 --departure 2026-12-01T08:30
+This source takes the road segments (`road_points`) from the matched table, and each trip's start
+and end points from `public.trajectories`, because the matched table does not store them. Nothing
+switches automatically: the service keeps using the current model until a new one is trained.
+
+Agree on two things with the map-matching group first:
+
+1. **Matching ids.** Each matched row is joined to `public.trajectories` on both `trajectory_id`
+   and `dataset`, so these values must be exactly the same in both tables. Rows that do not match
+   are left out silently.
+2. **The `status` column.** Ask what its values mean. If some rows are marked as failed or
+   incomplete, those should be left out. Add a condition on `m.status` to the `db-matched` query in
+   `data_access.py` (`iter_trips_db`).
+
+This source has not been tested on real rows yet, because the table was empty when it was written.
+Check the first training run's `train.log`: the number of trips read and the cleaning counts should
+be in the same range as a run on `public.trajectories`.
+
+## Prediction service
+
+```powershell
+cd ml\src
+uvicorn api:app --port 8001
 ```
 
-A departure time without a timezone is treated as Beijing time. If you leave it out, the current Beijing time is used.
+```json
+POST http://localhost:8001/predict
+{"departure_time": "2026-12-01T08:30:00",
+ "segments": [{"segment_id": "10", "from_fraction": 0.5, "to_fraction": 1.0},
+              {"segment_id": "11", "from_fraction": 0.0, "to_fraction": 1.0}]}
+-> {"travel_time_seconds": 41.3, "segments": 2, "fallback_segments": 0, "model": "mlp", ...}
+```
 
-## Model
-
-1. **Historical baseline:** the expected time of each edge in the departure hour, summed along the route. The first and last edges count only for the part actually driven.
-2. **ML correction:** a gradient-boosted tree model predicts `log(actual) − log(baseline)` from the route features, so it learns where the simple sum is systematically wrong.
-3. **No leakage:** the training trips also build the historical profile. Each training trip's features are therefore computed with its own observations removed (leave-one-out). Train and test errors match, which confirms this works.
-
-### Results (test set, 200k trips)
-
-| training data | method | MAE | MAPE | median APE |
-|---|---|---|---|---|
-| traj_train_20 | historical baseline | 140 s | 31.0 % | 24.7 % |
-| traj_train_20 | **model** | **99 s** | **21.8 %** | **16.3 %** |
-| traj_train_100 | historical baseline | 135 s | 29.7 % | 24.0 % |
-| traj_train_100 | **model** | **96 s** | **21.2 %** | **15.7 %** |
-
-## Data facts (useful for the report)
-
-* **The DRPK trajectories are already map-matched.** Column 3 is a sequence of `[edge_fid, enter_ts, speed_m_s, duration_s]`. The edge id is the `fid` in `edges.dbf`, and speed × duration = edge length (median ratio 1.0000).
-* Column 2 holds the start and end GPS points as `(offset_m, ts, lon, lat)`, where `offset_m` is the distance from the edge's start node. The label is `end_ts − start_ts` (median 390 s, range 60–3665 s).
-* **The timestamps are Beijing local time**, not UTC. Read that way, the fewest trips fall at 01–05 and the slowest traffic at 07–10 and 16–18.
-* The network is an OSMnx export with 311,769 directed edges and 125,558 nodes (WGS84).
-
-## Plugging in the other group's map-matched data
-
-Implement `iter_matched_data()` in `preprocessing.py` so it yields `TripBatch` objects: edge ids = `fid`, offsets in metres from the edge start, and per-edge enter time and duration. Then train with `--format matched`.
-
-## Known limitations
-
-* One time slot (the departure hour) is used for the whole trip.
-* The training data is taxi trips from 2009, so predictions show typical patterns by hour and weekday, not live traffic.
+`segments` has exactly the format of the `segments` list that the backend's `/travel-time` already
+returns. The backend can therefore forward that list and the request's `departure_time`, and use
+`travel_time_seconds` as its answer. A departure time without a timezone is read as Beijing time.

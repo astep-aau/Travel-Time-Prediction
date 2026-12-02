@@ -1,94 +1,97 @@
 """
-Route-level features for the travel-time model.
+Training step 2: Feature Construction (report 6.3.2 and 6.3.4).
 
-A route = sequence of edge fids + offset on the first edge + offset on the last edge
-+ departure time. The same function is used for
-  - training trips (their map-matched edge sequence, leave-one-out profile)
-  - evaluation trips (map-matched sequence, full profile)
-  - prediction (route from the route-finding algorithm, full profile)
+One example = one traversal of one directed segment at an (estimated) entry time.
+
+Static:   segment length (m), speed limit (km/h) + missing indicator, road type (one-hot,
+          unfamiliar types -> 'unknown')
+Dynamic:  time of day as sin/cos of minute of day, day of week (one-hot)
+History:  historical duration (6.3.3), log(1 + observations) for the segment+time group and for
+          the segment, fallback level (one-hot)
+
+Numerical features are standardised with training-set statistics; missing speed limits are
+replaced by the training mean and flagged. The same fitted settings are applied at prediction.
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
-from preprocessing import TS_TO_LOCAL_OFFSET_S, HIGHWAY_CLASSES, N_CLASSES, RoadNetwork, local_hour_weekday, time_slot
+import config
+from historical import N_LEVELS, HistoricalLookup
+from preparation import local_time_parts
 
-FEATURE_NAMES = (
-    ["hist_time_slot", "hist_time_static", "class_time_slot", "length_m", "n_edges",
-     "n_intersections", "straight_dist_m", "detour_ratio", "first_part_m", "last_part_m",
-     "coverage", "mean_lanes", "hour_sin", "hour_cos", "hour", "weekday", "is_weekend"]
-    + [f"share_{c}" for c in HIGHWAY_CLASSES]
-)
-
-
-def haversine_m(lonlat_a, lonlat_b):
-    a = np.radians(np.asarray(lonlat_a, dtype=np.float64))
-    b = np.radians(np.asarray(lonlat_b, dtype=np.float64))
-    dlon, dlat = b[..., 0] - a[..., 0], b[..., 1] - a[..., 1]
-    h = np.sin(dlat / 2) ** 2 + np.cos(a[..., 1]) * np.cos(b[..., 1]) * np.sin(dlon / 2) ** 2
-    return 2 * 6371000.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
+NUMERIC = ["length_m", "maxspeed_kmh", "hist_duration_s", "log_group_count", "log_segment_count",
+           "tod_sin", "tod_cos"]
+BINARY = (["maxspeed_missing"]
+          + [f"road_{c}" for c in config.HIGHWAY_CLASSES]
+          + [f"dow_{d}" for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]]
+          + [f"fallback_level_{k}" for k in range(N_LEVELS)])
+FEATURE_NAMES = NUMERIC + BINARY
 
 
-def covered_lengths(net: RoadNetwork, edge_ptr, edge_id, start_off, end_off):
-    """Metres actually driven on each flat edge entry (partial first/last edge)."""
-    counts = np.diff(edge_ptr)
-    trip = np.repeat(np.arange(len(counts)), counts)
-    pos = np.arange(len(edge_id)) - edge_ptr[trip]
-    first, last = pos == 0, pos == counts[trip] - 1
-    L = net.edge_length[edge_id]
-    so = np.clip(start_off[trip], 0, L)
-    eo = np.clip(end_off[trip], 0, L)
-    cov = L.copy()
-    cov = np.where(first & ~last, L - so, cov)
-    cov = np.where(last & ~first, eo, cov)
-    cov = np.where(first & last, np.abs(eo - so), cov)
-    return cov, trip, first, last
+class SegmentFeatures:
+    def __init__(self, hist: HistoricalLookup):
+        self.hist = hist
+        self.net = hist.net
+        self.impute = None
+        self.mean = None
+        self.std = None
 
+    def raw(self, seg, ts, own_duration=None):
+        """Unscaled feature matrix and the historical duration (used as fallback)."""
+        seg = np.asarray(seg, dtype=np.int64)
+        n = len(seg)
+        hval, level, c1, c2 = self.hist.lookup(seg, ts, own_duration)
+        minute, weekday = local_time_parts(ts)
+        angle = 2 * np.pi * minute / 1440.0
+        ms = self.net.maxspeed[seg].astype(np.float64)
+        X = np.zeros((n, len(FEATURE_NAMES)), dtype=np.float64)
+        X[:, 0] = self.net.length[seg]
+        X[:, 1] = ms
+        X[:, 2] = hval
+        X[:, 3] = np.log1p(c1)
+        X[:, 4] = np.log1p(c2)
+        X[:, 5] = np.sin(angle)
+        X[:, 6] = np.cos(angle)
+        b = len(NUMERIC)
+        X[:, b] = np.isnan(ms)
+        C = len(config.HIGHWAY_CLASSES)
+        X[np.arange(n), b + 1 + self.net.road_class[seg]] = 1
+        X[np.arange(n), b + 1 + C + weekday] = 1
+        X[np.arange(n), b + 1 + C + 7 + level] = 1
+        return X, hval
 
-def build_features(net, pace_fn, class_slot_pace, edge_ptr, edge_id, start_off, end_off,
-                   dep_ts, origin_lonlat, dest_lonlat):
-    """
-    pace_fn(edges, slots) -> (pace s/m, obs count, edge mean pace s/m), vectorised.
-    Returns X (T, F) float32 and the slot-aware historical baseline time (T,).
-    """
-    edge_id = np.asarray(edge_id, dtype=np.int64)
-    edge_ptr = np.asarray(edge_ptr, dtype=np.int64)
-    T = len(edge_ptr) - 1
-    cov, trip, first, last = covered_lengths(net, edge_ptr, edge_id, np.asarray(start_off, float),
-                                             np.asarray(end_off, float))
-    dep_ts = np.asarray(dep_ts, dtype=np.float64)
-    slot_trip = time_slot(dep_ts)
-    slot = slot_trip[trip]
-    pace, cnt, epace = pace_fn(edge_id, slot)
-    cls = net.edge_class[edge_id].astype(np.int64)
+    def fit_scaler(self, X_raw):
+        k = len(NUMERIC)
+        ms = X_raw[:, 1]
+        self.impute = float(np.nanmean(ms)) if np.isfinite(ms).any() else 50.0
+        Xn = X_raw[:, :k].copy()
+        Xn[:, 1] = np.where(np.isnan(ms), self.impute, ms)
+        self.mean = Xn.mean(axis=0)
+        self.std = np.where(Xn.std(axis=0) > 0, Xn.std(axis=0), 1.0)
+        return self
 
-    def per_trip(w):
-        return np.bincount(trip, weights=w, minlength=T)
+    def transform(self, X_raw):
+        k = len(NUMERIC)
+        X = X_raw.copy()
+        X[:, 1] = np.where(np.isnan(X[:, 1]), self.impute, X[:, 1])
+        X[:, :k] = (X[:, :k] - self.mean) / self.std
+        return X.astype(np.float32)
 
-    length = per_trip(cov)
-    safe_len = np.maximum(length, 1.0)
-    t_slot = per_trip(cov * pace)
-    t_static = per_trip(cov * epace)
-    t_class = per_trip(cov * class_slot_pace[cls, slot])
-    n_edges = np.diff(edge_ptr).astype(np.float64)
-    inter = per_trip(((net.node_street_count[net.edge_v[edge_id]] >= 3) & ~last).astype(np.float64))
-    straight = haversine_m(origin_lonlat, dest_lonlat)
-    detour = length / np.maximum(straight, 50.0)
-    first_part = per_trip(np.where(first, cov, 0.0))
-    last_part = per_trip(np.where(last & ~first, cov, 0.0))
-    coverage = per_trip(cov * (cnt >= 3)) / safe_len
-    lanes = net.edge_lanes[edge_id].astype(np.float64)
-    has_l = ~np.isnan(lanes)
-    lane_w = per_trip(np.where(has_l, cov, 0.0))
-    mean_lanes = np.where(lane_w > 0, per_trip(np.where(has_l, cov * lanes, 0.0)) / np.maximum(lane_w, 1e-9), np.nan)
-    hour_f = ((dep_ts + TS_TO_LOCAL_OFFSET_S) % 86400) / 3600.0
-    _, weekday = local_hour_weekday(dep_ts)
-    shares = np.bincount(trip * N_CLASSES + cls, weights=cov, minlength=T * N_CLASSES).reshape(T, N_CLASSES)
-    shares /= safe_len[:, None]
+    def build(self, seg, ts, own_duration=None):
+        X_raw, hval = self.raw(seg, ts, own_duration)
+        return self.transform(X_raw), hval
 
-    X = np.column_stack([
-        t_slot, t_static, t_class, length, n_edges, inter, straight, detour, first_part, last_part,
-        coverage, mean_lanes, np.sin(2 * np.pi * hour_f / 24), np.cos(2 * np.pi * hour_f / 24),
-        hour_f, weekday, (weekday >= 5).astype(float), shares,
-    ]).astype(np.float32)
-    return X, t_slot
+    def to_json(self):
+        return {"feature_names": FEATURE_NAMES, "numeric": NUMERIC, "impute_maxspeed": self.impute,
+                "mean": self.mean.tolist(), "std": self.std.tolist()}
+
+    @classmethod
+    def from_json(cls, d, hist):
+        f = cls(hist)
+        if d["feature_names"] != FEATURE_NAMES:
+            raise ValueError("Stored feature order does not match this code version")
+        f.impute, f.mean, f.std = d["impute_maxspeed"], np.array(d["mean"]), np.array(d["std"])
+        return f

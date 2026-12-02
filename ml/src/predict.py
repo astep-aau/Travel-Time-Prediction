@@ -1,22 +1,14 @@
 """
-Prediction: route + departure time -> travel time.
+Travel Time Prediction: Computation (Feature Builder + Segment Predictor, report 4.2.4).
 
-The route comes from the route-finding algorithm (not part of this module). It must be given as
-  edge_ids   list of road edge fids in driving order
-  start_off  metres from the start node of the first edge to the start point
-  end_off    metres from the start node of the last edge to the end point
+Input is the route found by the C# route planner: segments in driving order, each with the
+driven part of the segment as fractions (0 = start, 1 = end), plus the departure time.
+Output is the predicted total travel time. Loads the model set in models/LATEST.
 
-Command line (example route taken from the training data):
-  python predict.py --edges 90593,92133,69829,69831,140810 --start-off 50 --end-off 20 --departure 2026-12-01T08:30
-
-Python:
-  from predict import TravelTimePredictor
-  p = TravelTimePredictor()          # loads ml/models/
-  p.predict_edges([90593, 92133, 69829], start_off=50, end_off=20, departure="2026-12-01T08:30")
+  python predict.py                     runs an example route
 """
 from __future__ import annotations
 
-import argparse
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -24,105 +16,75 @@ from datetime import datetime, timedelta, timezone
 import joblib
 import numpy as np
 
-from features import build_features
-from historical import EdgeProfile
-from preprocessing import RoadNetwork, load_network
+import config
+import models as M
+from data_access import RoadNetwork
+from features import SegmentFeatures
+from historical import HistoricalLookup
+from route import predict_routes
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MODEL_DIR = os.path.join(HERE, "..", "models")
 BEIJING = timezone(timedelta(hours=8))
 
 
-def to_unix(departure) -> float:
+def to_dataset_clock(departure) -> float:
     """
-    Convert a departure time to the dataset's clock: Beijing wall-clock time encoded as if it
-    were UTC (that is how the trajectory timestamps are stored).
-    None -> now. Accepts dataset-clock unix seconds, datetime, or ISO string
-    (naive = Beijing time, aware = converted to Beijing first).
+    Departure time -> the dataset's clock (Beijing wall-clock time stored as unix seconds).
+    None = now. A time without timezone is read as Beijing time; one with a timezone is
+    converted to Beijing time first.
     """
     if departure is None:
         departure = datetime.now(BEIJING)
     if isinstance(departure, (int, float)):
         return float(departure)
     if isinstance(departure, str):
-        departure = datetime.fromisoformat(departure)
+        departure = datetime.fromisoformat(departure.replace("Z", "+00:00"))
     if departure.tzinfo is not None:
         departure = departure.astimezone(BEIJING)
-    return departure.replace(tzinfo=timezone.utc).timestamp()
+    return departure.replace(tzinfo=timezone.utc).timestamp() - config.TS_TO_LOCAL_OFFSET_S
 
 
 class TravelTimePredictor:
-    def __init__(self, model_dir=None, map_dir=None):
-        model_dir = model_dir or os.environ.get("TTP_MODEL_DIR", DEFAULT_MODEL_DIR)
-        cache = os.path.join(model_dir, "network.npz")
-        if os.path.exists(cache):
-            self.net = RoadNetwork.load(cache)
-        else:
-            map_dir = map_dir or os.environ.get("TTP_MAP_DIR")
-            if not map_dir:
-                raise FileNotFoundError("No network cache in model dir; pass map_dir or set TTP_MAP_DIR")
-            self.net = load_network(map_dir, cache_path=cache)
-        self.profile = EdgeProfile.load(os.path.join(model_dir, "profile.npz"))
-        self.model = joblib.load(os.path.join(model_dir, "model.joblib"))
-        with open(os.path.join(model_dir, "meta.json")) as f:
-            self.meta = json.load(f)
+    def __init__(self, model_dir=None):
+        store = os.path.abspath(config.MODEL_STORE)
+        if model_dir is None:
+            with open(os.path.join(store, "LATEST")) as f:
+                model_dir = os.path.join(store, f.read().strip())
+        self.model_dir = model_dir
+        self.net = RoadNetwork.load(os.path.join(model_dir, "network.npz"))
+        hist = HistoricalLookup.load(os.path.join(model_dir, "historical.npz"), self.net)
+        with open(os.path.join(model_dir, "features.json")) as f:
+            self.features = SegmentFeatures.from_json(json.load(f), hist)
+        stored = joblib.load(os.path.join(model_dir, "model.joblib"))
+        self.model_name = stored["name"]
+        self.predictor = (M.HistoricalPredictor(self.features) if stored["estimator"] is None
+                          else M.LearnedPredictor(stored["name"], self.features, stored["estimator"]))
 
-    def predict_edges(self, edge_ids, start_off=0.0, end_off=None, departure=None,
-                      origin_lonlat=None, dest_lonlat=None):
+    def predict(self, segments, departure=None):
         """
-        Predicted travel time (seconds) for one route.
-        end_off defaults to the full length of the last edge. origin/dest lon,lat are optional
-        (used for the straight-line distance feature); default = route start/end nodes.
+        segments: [{"segment_id": "10", "from_fraction": 0.5, "to_fraction": 1.0}, ...]
+        Returns {"travel_time_seconds": ..., "segments": n, "fallback_segments": k, ...}.
         """
-        edge_ids = np.asarray(edge_ids, dtype=np.int64)
-        if len(edge_ids) == 0:
-            raise ValueError("Route has no edges")
-        if edge_ids.min() < 0 or edge_ids.max() >= self.net.n_edges:
-            raise ValueError("Route contains an edge id that is not in the road network")
-        net = self.net
-        if end_off is None:
-            end_off = float(net.edge_length[edge_ids[-1]])
-        ts = to_unix(departure)
-        if origin_lonlat is None:
-            origin_lonlat = net.node_xy[net.edge_u[edge_ids[0]]]
-        if dest_lonlat is None:
-            dest_lonlat = net.node_xy[net.edge_v[edge_ids[-1]]]
-        X, base = build_features(
-            net, self.profile.pace_at, self.profile.class_slot_pace,
-            np.array([0, len(edge_ids)]), edge_ids, np.array([start_off]), np.array([end_off]),
-            np.array([ts]), np.asarray(origin_lonlat)[None], np.asarray(dest_lonlat)[None],
-        )
-        r = self.model.predict(X)
-        return {
-            "predicted_travel_time_s": float(np.expm1(np.log1p(base[0]) + r[0])),
-            "historical_baseline_s": float(base[0]),
-            "distance_m": float(X[0, 3]),
-            "departure_beijing": datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=BEIJING).isoformat(),
-        }
-
-    def edge_times(self, departure=None):
-        """
-        Expected traversal time (s) of every edge for a departure time, indexed by fid.
-        Can be handed to the route-finding algorithm as edge weights.
-        """
-        from preprocessing import time_slot
-        slot = int(time_slot([to_unix(departure)])[0])
-        return self.profile.edge_times(self.net, slot)
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--edges", required=True, help="comma separated edge fids in driving order")
-    ap.add_argument("--start-off", type=float, default=0.0)
-    ap.add_argument("--end-off", type=float, default=None)
-    ap.add_argument("--departure", default=None, help="ISO time, Beijing if no timezone (default now)")
-    ap.add_argument("--model-dir", default=None)
-    ap.add_argument("--map-dir", default=None)
-    args = ap.parse_args()
-    p = TravelTimePredictor(args.model_dir, args.map_dir)
-    edges = [int(x) for x in args.edges.split(",")]
-    print(json.dumps(p.predict_edges(edges, args.start_off, args.end_off, args.departure), indent=2))
+        if not segments:
+            return {"travel_time_seconds": 0.0, "segments": 0, "fallback_segments": 0, "model": self.model_name}
+        ids = np.array([int(s["segment_id"]) for s in segments], dtype=np.int64)
+        if ids.min() < 0 or ids.max() >= self.net.n_edges:
+            raise ValueError("unknown segment_id in route")
+        frac = np.array([float(s.get("to_fraction", 1.0)) - float(s.get("from_fraction", 0.0))
+                         for s in segments])
+        if (frac < 0).any() or (frac > 1).any():
+            raise ValueError("fractions must satisfy 0 <= from_fraction <= to_fraction <= 1")
+        ts = to_dataset_clock(departure)
+        total, rate = predict_routes(self.predictor, [0, len(ids)], ids, frac, [ts])
+        return {"travel_time_seconds": float(total[0]), "segments": int(len(ids)),
+                "fallback_segments": int(round(rate * len(ids))), "model": self.model_name,
+                "departure_beijing": datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=BEIJING).isoformat()}
 
 
 if __name__ == "__main__":
-    main()
+    p = TravelTimePredictor()
+    route = [{"segment_id": "90593", "from_fraction": 0.5, "to_fraction": 1.0},
+             {"segment_id": "92133", "from_fraction": 0.0, "to_fraction": 1.0},
+             {"segment_id": "69829", "from_fraction": 0.0, "to_fraction": 1.0},
+             {"segment_id": "69831", "from_fraction": 0.0, "to_fraction": 0.25}]
+    for dep in ["2026-12-01T03:00", "2026-12-01T08:30", "2026-12-01T17:30", "2026-12-05T08:30"]:
+        print(dep, json.dumps(p.predict(route, dep)))
