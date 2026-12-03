@@ -110,9 +110,11 @@ def clean_trips(trips: TripBatch, net: RoadNetwork, already_trimmed=None):
     return trips.subset(keep), report
 
 
-def split_trips(trips: TripBatch, mode="chronological"):
+def split_trips(trips: TripBatch, mode="files"):
     """
-    chronological: by departure date (config.SPLIT_*), the method in report 6.3.4
+    files:         the DRPK files as named: traj_train_100 -> train, traj_valid -> valid,
+                   traj_test -> test (the default)
+    chronological: by departure date (config.SPLIT_*); comparison option
     random:        the same trips assigned at random, with exactly the same subset sizes as the
                    chronological split, so the two differ ONLY in how trips are assigned
                    (used for the comparison/reflection, not for the deployed model)
@@ -122,6 +124,8 @@ def split_trips(trips: TripBatch, mode="chronological"):
     v = np.datetime64(config.SPLIT_VALID_START).astype("datetime64[D]").astype(np.int64)
     t = np.datetime64(config.SPLIT_TEST_START).astype("datetime64[D]").astype(np.int64)
     chrono = {"train": day < v, "valid": (day >= v) & (day < t), "test": day >= t}
+    if mode == "files":
+        return {"train": trips.dataset == 0, "valid": trips.dataset == 1, "test": trips.dataset == 2}
     if mode == "chronological":
         return chrono
     if mode == "random":

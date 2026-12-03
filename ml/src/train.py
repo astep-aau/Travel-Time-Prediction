@@ -8,9 +8,10 @@ Training component (report 4.2.4 and figure 6.1): five steps, each using the pre
   5. Evaluation           segment- and route-level results on the test data
 
 Usage (database, the normal case; set PGPASSWORD first):
-  python train.py
+  python train.py                           train on traj_train_100, validate on traj_valid,
+                                            test on traj_test
 Other options:
-  python train.py --split random            comparison run on the ready-made DRPK files
+  python train.py --split chronological     comparison run: all trips split by date
   python train.py --source csv --data-dir <bj_data>     without the database
   python train.py --quick                   small, fast run to check that everything works
 
@@ -64,7 +65,9 @@ def main():
     ap.add_argument("--source", default="db", choices=["db", "db-matched", "csv"])
     ap.add_argument("--data-dir", help="folder with the DRPK csv files (--source csv)")
     ap.add_argument("--map-dir", help="folder with edges.dbf (--source csv; default <data-dir>/map)")
-    ap.add_argument("--split", default="chronological", choices=["chronological", "random"])
+    ap.add_argument("--split", default="files", choices=["files", "chronological", "random"],
+                    help="files: the DRPK files as named (default); chronological: by date; "
+                         "random: same sizes as chronological, random assignment")
     ap.add_argument("--deploy", default="mlp", choices=["mlp", "gbm", "linear", "historical"],
                     help="model saved for the prediction service (report: the neural network)")
     ap.add_argument("--max-trips", type=int, default=None, help="cap trips per dataset (testing)")
@@ -219,12 +222,13 @@ def main():
         json.dump(meta, f, indent=1)
     plot(meta, out)
     write_notes(meta, out, store)
-    if args.split == "chronological":
+    if args.split == "files":
         with open(os.path.join(store, "LATEST"), "w") as f:
             f.write(run_id)
         log(f"saved model set {run_id} and marked it as LATEST")
     else:
-        log(f"saved comparison run {run_id} (not marked LATEST: the random split is for comparison only)")
+        log(f"saved comparison run {run_id} (not marked LATEST: only runs with the default split "
+            f"are used by the service)")
 
 
 def plot(meta, out):
@@ -289,43 +293,37 @@ def write_notes(meta, out, store):
         f"{100 * (1 - test['mlp']['MAE_s'] / fs):.0f}% lower than the fixed-speed baseline "
         f"({test['mlp']['MAE_s']:.0f} s vs {fs:.0f} s).", "",
     ]
-    other = "random" if meta["split"] == "chronological" else "chronological"
+    descriptions = {
+        "files": "the DRPK files as named: traj_train_100 (train), traj_valid (validation), traj_test (test). "
+                 "All three cover the same days (2009-03-02 to 03-25), with trips assigned at random by the "
+                 "dataset's authors.",
+        "chronological": "all trips split by departure date: train 03-02..03-17, validation 03-18..03-21, "
+                         "test 03-22..03-25, so the model is tested on later days only.",
+        "random": "all trips assigned at random, with the same subset sizes as the chronological split.",
+    }
+    lines += ["## Data split (6.3.4)", f"This run: {descriptions[meta['split']]}"]
+    other = "chronological" if meta["split"] != "chronological" else "files"
     runs = sorted(glob.glob(os.path.join(store, f"*-{other}*", "meta.json")))
-    lines += ["## Chronological vs random split (reflection for 6.3.4)",
-              "The ready-made DRPK files (traj_train_100 / traj_valid / traj_test) are a random split: all "
-              "three cover the same days (2009-03-02 to 03-25). The report prescribes a chronological split "
-              "(train 03-02..03-17, validation 03-18..03-21, test 03-22..03-25), which tests on later days "
-              "only, as the deployed service is used. For comparison the same trips were also split at random "
-              "with identical subset sizes, so the two runs differ only in how trips are assigned."]
     if runs:
         with open(runs[-1]) as f:
             o = json.load(f)
-        a, b = (meta, o) if meta["split"] == "chronological" else (o, meta)
+
         def skill(run, n):  # improvement over the fixed-speed baseline on the SAME test set
             r = run["test"]["route"]
             return 100 * (1 - r[n]["MAE_s"] / r["fixed_speed"]["MAE_s"])
-        lines += ["", "| model | chronological: route MAE (s) | random: route MAE (s) | chronological: better than fixed speed | random: better than fixed speed |",
+        lines += ["", f"Comparison with the latest `{other}` run ({o['run_id']}):", "",
+                  f"| model | {meta['split']}: route MAE (s) | {other}: route MAE (s) | "
+                  f"{meta['split']}: better than fixed speed | {other}: better than fixed speed |",
                   "|---|---|---|---|---|"]
-        for n in a["test"]["route"]:
-            lines.append(f"| {n} | {a['test']['route'][n]['MAE_s']:.1f} | {b['test']['route'][n]['MAE_s']:.1f} | "
-                         f"{skill(a, n):.1f} % | {skill(b, n):.1f} % |")
-        fa, fb = a["test"]["route"]["fixed_speed"]["MAE_s"], b["test"]["route"]["fixed_speed"]["MAE_s"]
-        sa, sb = skill(a, "mlp"), skill(b, "mlp")
-        lines += ["",
-                  f"The raw errors are not directly comparable: the two test sets contain different trips, and even the "
-                  f"fixed-speed baseline, which learns nothing, scores {fa:.0f} s vs {fb:.0f} s. The fair comparison is "
-                  f"the improvement over that baseline on the same test set: {sa:.1f}% (chronological) vs {sb:.1f}% (random) "
-                  f"for the neural network."]
-        if sb - sa > 2:
-            lines.append("The random split shows a clearly larger improvement, so it overstates how well the model "
-                         "will do on future days; the chronological split gives the realistic estimate.")
-        else:
-            lines.append("The improvement is practically the same, so with this data, testing on later days costs "
-                         "little accuracy: the travel-time patterns are stable across the three weeks. The "
-                         "chronological split is still the correct choice, because it is the only one that matches "
-                         "how the service is used (predicting days it has not seen).")
+        for n in meta["test"]["route"]:
+            lines.append(f"| {n} | {meta['test']['route'][n]['MAE_s']:.1f} | {o['test']['route'][n]['MAE_s']:.1f} | "
+                         f"{skill(meta, n):.1f} % | {skill(o, n):.1f} % |")
+        lines += ["", "Raw errors are not directly comparable, because the test sets contain different trips "
+                      "(compare the fixed-speed rows). The fair comparison is the improvement over the "
+                      f"fixed-speed baseline on the same test set: {skill(meta, 'mlp'):.1f}% ({meta['split']}) vs "
+                      f"{skill(o, 'mlp'):.1f}% ({other}) for the neural network."]
     else:
-        lines += ["", f"Run `python train.py --split {other}` to add the comparison table here."]
+        lines += ["", f"Optional: run `python train.py --split {other}` to add a comparison table here."]
     with open(os.path.join(out, "report_notes.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 

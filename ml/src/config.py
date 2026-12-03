@@ -20,8 +20,9 @@ DATASETS = ["traj_train_100", "traj_valid", "traj_test"]
 # (reading them as UTC gives Beijing local time; verified from rush-hour patterns).
 TS_TO_LOCAL_OFFSET_S = 0
 
-# Chronological split on the trip's departure date (report 6.3.4). Data covers 2009-03-02..03-25.
-# A trip belongs entirely to the subset of its departure time.
+# Default split: the DRPK files as named (traj_train_100 / traj_valid / traj_test).
+# Optional chronological split (train.py --split chronological), on the trip's departure date.
+# Data covers 2009-03-02..03-25. A trip belongs entirely to the subset of its departure time.
 SPLIT_VALID_START = "2009-03-18"   # train:  2009-03-02 .. 2009-03-17  (16 days)
 SPLIT_TEST_START = "2009-03-22"    # valid:  2009-03-18 .. 2009-03-21  (Wed-Sat)
                                    # test:   2009-03-22 .. 2009-03-25  (Sun-Wed)

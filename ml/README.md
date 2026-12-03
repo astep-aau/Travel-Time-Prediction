@@ -10,7 +10,7 @@ them up (equation 2.1, section 6.6.2). The website shows only the total.
 |---|---|---|
 | `config.py` | | All settings and modelling choices: split dates, candidate grids, cleaning thresholds |
 | `data_access.py` | Data Access (4.2.4) | Reads the road network and trajectories from PostgreSQL (read-only), or from the csv files |
-| `preparation.py` | 6.3.1, 6.3.4 | Trims each trip to its own time window, cleans the data, splits it by date, extracts segment traversals |
+| `preparation.py` | 6.3.1, 6.3.4 | Trims each trip to its own time window, cleans the data, splits it into train/validation/test, extracts segment traversals |
 | `historical.py` | 6.3.3 | Historical mean per segment × day × time interval, with the fallback chain |
 | `features.py` | 6.3.2 | Segment features, standardised with training statistics |
 | `models.py` | 6.2, 6.4, 6.5 | Neural network (SGD, early stopping on validation) and the models it is compared with |
@@ -30,8 +30,12 @@ $env:PGPASSWORD = "<database password>"      # never commit it
 python data_access.py --check                # checks the database formats (seconds)
 python train.py --quick                      # small run to check that everything works (~5 min)
 python train.py                              # the real run
-python train.py --split random               # comparison run for the report (optional)
+python train.py --split chronological        # comparison run for the report (optional)
 ```
+
+Data split: the model trains on `traj_train_100`, chooses its settings and stops training on
+`traj_valid`, and is tested on `traj_test`. `--split chronological` instead splits all trips by
+date (train 2–17 March, validation 18–21, test 22–25), as a comparison.
 
 The default connection is `host=localhost port=5432 dbname=data user=postgres`. Override it with
 `$env:TTP_DB = "host=... port=... dbname=... user=..."`.
@@ -52,7 +56,7 @@ Each run creates a versioned model set in `models/<run id>/`:
 * `evaluation.png`: results per model, and error by hour of day
 * `train.log`: the full log
 
-`models/LATEST` names the model set the service uses (only date-split runs are marked LATEST). The
+`models/LATEST` names the model set the service uses (only runs with the default split are marked LATEST). The
 whole `models/` folder is git-ignored.
 
 ## Switching to the map-matched data
