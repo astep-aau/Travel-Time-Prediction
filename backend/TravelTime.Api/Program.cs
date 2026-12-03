@@ -1,38 +1,48 @@
-// Mock-backend til travel time prediction (ASP.NET Core minimal API).
-//
-// Brugeren sætter origin- og destination-pins på kortet. Hver pin snappes til det
-// nærmeste punkt på vejnettet (RoadNetwork.cs), og /travel-time får koordinaterne.
-//
-// To "services" er stadig mocks i MockServices nederst:
-//   1. FindRoute() -> erstattes senere af pathfinding/map matching-gruppens API
-//   2. Predict()   -> erstattes senere af jeres rigtige ML-model
-// Vejnettet selv er også mock indtil videre (RoadNetwork.CreateMock()).
-//
-// Start:  dotnet run
-// Test:   http://localhost:8000/roads
-//         http://localhost:8000/openapi/v1.json  (API-beskrivelse)
-
+using System.Globalization;
 using System.Text.Json;
+using Npgsql;
+using TravelTime.PathFinding;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls("http://localhost:8000");
 
-// OpenAPI-beskrivelse af API'et (fra jeres skabelon)
 builder.Services.AddOpenApi();
 
-// JSON med snake_case (travel_time_seconds, departure_time), så det matcher frontenden
-builder.Services.ConfigureHttpJsonOptions(o =>
-    o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower);
+// Match the JSON field names expected by the frontend.
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower);
 
-// Så Svelte (localhost:5173) må kalde backend (localhost:8000)
-builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
-    p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
+    policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
-// Én fælles instans af vejnettet, som endpoints får "injected" som parameter
-builder.Services.AddSingleton(RoadNetwork.CreateMock());
+var routingConnectionString = builder.Configuration["ROUTING_CONNECTION_STRING"];
+var routingFallbackSpeed = builder.Configuration["ROUTING_FALLBACK_SPEED_KMH"];
+
+if (string.IsNullOrWhiteSpace(routingConnectionString))
+    throw new InvalidOperationException("Set ROUTING_CONNECTION_STRING to connect to the road network database.");
+
+if (!double.TryParse(routingFallbackSpeed, NumberStyles.Float, CultureInfo.InvariantCulture, out var fallbackSpeedKmh)
+    || !double.IsFinite(fallbackSpeedKmh) || fallbackSpeedKmh <= 0)
+    throw new InvalidOperationException("Set ROUTING_FALLBACK_SPEED_KMH to a finite number greater than zero.");
+
+RoadGraphLoadResult loadedRoadGraph;
+await using (var dataSource = NpgsqlDataSource.Create(routingConnectionString))
+await using (var connection = await dataSource.OpenConnectionAsync())
+{
+    loadedRoadGraph = await PostgresRoadGraphLoader.LoadAsync(connection, fallbackSpeedKmh);
+
+    // Segment geometry and names, so pins snap to real roads and routes follow their curves.
+    builder.Services.AddSingleton<IRoadNetwork>(await OsmRoadNetwork.LoadAsync(connection, loadedRoadGraph.Graph));
+}
 
 var app = builder.Build();
 
+app.Logger.LogInformation(
+    "Road graph loaded once: {Nodes} nodes, {Segments} segments ({Historical} historical, {Fallback} fallback).",
+    loadedRoadGraph.Graph.NodeCount, loadedRoadGraph.Graph.Segments.Count,
+    loadedRoadGraph.HistoricalSegments, loadedRoadGraph.FallbackSegments);
+
+// Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
@@ -42,45 +52,60 @@ app.UseCors();
 
 app.MapGet("/health", () => new { Status = "ok" });
 
-// Faste steder, som frontenden viser som genveje ved siden af kortet
-app.MapGet("/places", () => MockServices.Places);
+app.MapGet("/places", () => KnownPlaces.All);
 
-// Hele vejnettet, så kortet kan tegne de blå linjer
-app.MapGet("/roads", (RoadNetwork network) => network.Roads);
+app.MapGet("/roads", (IRoadNetwork network) => network.Roads);
 
-// Nærmeste punkt på vejnettet, fx /snap?lat=39.91&lon=116.40
-app.MapGet("/snap", (double lat, double lon, RoadNetwork network) =>
-    network.Snap(new Coordinate(lat, lon)));
-
-app.MapPost("/travel-time", (TravelRequest req) =>
+app.MapGet("/snap", IResult (double lat, double lon, IRoadNetwork network) =>
 {
-    if (req.Origin is null || req.Destination is null)
-        return Results.BadRequest(new { Error = "origin og destination skal angives som { lat, lon }" });
+    var position = new Coordinate(lat, lon);
+    if (!position.IsValid())
+        return TypedResults.BadRequest(new { Error = "Latitude must be between -90 and 90, and longitude between -180 and 180." });
 
-    var route = MockServices.FindRoute(req.Origin, req.Destination);
-    var seconds = MockServices.Predict(route, req.DepartureTime);
+    return network.Snap(position) is { } snapped
+        ? TypedResults.Ok(snapped)
+        : TypedResults.NotFound(new { Error = "No road within 1 km of this point." });
+})
+.Produces<SnapResult>()
+.Produces(StatusCodes.Status400BadRequest)
+.Produces(StatusCodes.Status404NotFound);
 
-    return Results.Ok(new TravelResponse(
-        TravelTimeSeconds: (int)Math.Round(seconds),
-        DistanceKm: Math.Round(route.DistanceKm, 2),
-        Route: route.Points));
-});
+app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network) =>
+{
+    if (request.Origin is null || request.Destination is null)
+        return TypedResults.BadRequest(new { Error = "origin og destination skal angives som { lat, lon }" });
+
+    if (!request.Origin.IsValid() || !request.Destination.IsValid())
+        return TypedResults.BadRequest(new { Error = "Latitude must be between -90 and 90, and longitude between -180 and 180." });
+
+    var estimate = network.FindRoute(request.Origin, request.Destination, request.DepartureTime);
+    if (estimate is null)
+        return TypedResults.UnprocessableEntity(new { Error = "No route found between these two points." });
+
+    return TypedResults.Ok(new TravelResponse(
+        TravelTimeSeconds: (int)Math.Round(estimate.TravelTimeSeconds),
+        DistanceKm: Math.Round(estimate.DistanceKm, 2),
+        Route: estimate.Points,
+        Segments: estimate.Segments));
+})
+.Produces<TravelResponse>()
+.Produces(StatusCodes.Status400BadRequest)
+.Produces(StatusCodes.Status422UnprocessableEntity);
 
 app.Run();
 
-
-// ---------- Datatyper (API-kontrakten) ----------
-record TravelRequest(Coordinate Origin, Coordinate Destination, DateTime DepartureTime);
-record TravelResponse(int TravelTimeSeconds, double DistanceKm, List<Coordinate> Route);
-record Coordinate(double Lat, double Lon);
-record Place(string Name, Coordinate Location);
-record Route(List<Coordinate> Points, double DistanceKm);
-
-
-static class MockServices
+sealed record TravelRequest(Coordinate Origin, Coordinate Destination, DateTime DepartureTime);
+sealed record TravelResponse(int TravelTimeSeconds, double DistanceKm, List<Coordinate> Route,
+    IReadOnlyList<RouteSegment> Segments);
+sealed record Coordinate(double Lat, double Lon)
 {
-    // ---------- Faste steder i Beijing (genveje i UI'et) ----------
-    public static readonly List<Place> Places =
+    public bool IsValid() => Lat is >= -90 and <= 90 && Lon is >= -180 and <= 180;
+}
+sealed record Place(string Name, Coordinate Location);
+
+static class KnownPlaces
+{
+    public static readonly List<Place> All =
     [
         new("Tiananmen Square", new(39.9055, 116.3976)),
         new("Peking University", new(39.9869, 116.3059)),
@@ -90,24 +115,4 @@ static class MockServices
         new("Beijing West Railway Station", new(39.8949, 116.3220)),
         new("Beijing Capital Airport", new(40.0799, 116.6031)),
     ];
-
-    // ---------- 1. Mock pathfinding: lige linje + omvejsfaktor ----------
-    public static Route FindRoute(Coordinate start, Coordinate end, int steps = 10)
-    {
-        var points = Enumerable.Range(0, steps + 1)
-            .Select(i => new Coordinate(
-                start.Lat + (end.Lat - start.Lat) * i / steps,
-                start.Lon + (end.Lon - start.Lon) * i / steps))
-            .ToList();
-        var distanceKm = Geo.HaversineKm(start, end) * 1.3; // veje er ikke snorlige
-        return new Route(points, distanceKm);
-    }
-
-    // ---------- 2. Mock ML-model: afstand / hastighed, langsommere i myldretid ----------
-    public static double Predict(Route route, DateTime departure)
-    {
-        bool rushHour = departure.Hour is 7 or 8 or 17 or 18;
-        double speedKmh = rushHour ? 18 : 30;
-        return route.DistanceKm / speedKmh * 3600; // sekunder
-    }
 }

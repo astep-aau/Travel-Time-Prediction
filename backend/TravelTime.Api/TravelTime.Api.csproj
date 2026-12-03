@@ -12,4 +12,9 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="TravelTime.PathFinding.Tests" />
+    <ProjectReference Include="..\TravelTime.PathFinding\TravelTime.PathFinding.csproj" />
+  </ItemGroup>
+
 </Project>
