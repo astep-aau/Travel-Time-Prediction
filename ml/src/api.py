@@ -1,0 +1,63 @@
+"""
+Travel Time Prediction: System Interface (IPrediction, report 4.2.4).
+REST/JSON service the C# backend calls after Dijkstra has found the route.
+
+  cd ml/src
+  uvicorn api:app --port 8001
+
+POST /predict
+  {"departure_time": "2026-12-01T08:30:00",
+   "segments": [{"segment_id": "10", "from_fraction": 0.5, "to_fraction": 1.0}, ...]}
+  -> {"travel_time_seconds": 412.7, "segments": 3, "fallback_segments": 0, "model": "mlp", ...}
+
+The segments list is exactly the `segments` array the backend's /travel-time already builds.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import List, Optional
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from predict import TravelTimePredictor
+
+app = FastAPI(title="Travel time prediction (ML)")
+_predictor: Optional[TravelTimePredictor] = None
+
+
+def predictor() -> TravelTimePredictor:
+    global _predictor
+    if _predictor is None:
+        _predictor = TravelTimePredictor()
+    return _predictor
+
+
+class Segment(BaseModel):
+    segment_id: str
+    from_fraction: float = Field(0.0, ge=0, le=1)
+    to_fraction: float = Field(1.0, ge=0, le=1)
+
+
+class PredictRequest(BaseModel):
+    departure_time: Optional[datetime] = None
+    segments: List[Segment]
+
+
+@app.on_event("startup")
+def _load():
+    predictor()
+
+
+@app.get("/health")
+def health():
+    p = predictor()
+    return {"status": "ok", "model": p.model_name, "model_set": p.model_dir.replace("\\", "/").split("/")[-1]}
+
+
+@app.post("/predict")
+def predict(req: PredictRequest):
+    try:
+        return predictor().predict([s.model_dump() for s in req.segments], req.departure_time)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
