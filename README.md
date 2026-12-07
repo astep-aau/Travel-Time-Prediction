@@ -123,7 +123,8 @@ The returned route follows the segment geometry, and `distance_km` uses `osm_edg
 `/roads` returns an empty list with the real network: ~311,000 segments are too many for the
 browser, and the map tiles already show the roads.
 
-Known limitations: the departure time does not affect the result yet, unobserved segments
+Known limitations: the route itself is chosen with static weights (only its travel time uses the
+departure time, through the ML service), unobserved segments
 use the fallback speed, and on divided roads (two separate one-way carriageways) only the
 nearest carriageway is tried, which can produce a detour.
 
@@ -147,8 +148,31 @@ the last half of segment 10, all of segment 11, and the first quarter of segment
 Read `segment_id` in array order for the ML segment-ID sequence. Repeated visits to a
 segment are preserved; zero-length traversals are omitted. No movement returns an empty list.
 
-This prepares the routing output for ML. No prediction call is made yet. The future ML
-integration can use this list together with the original request's `departure_time`.
+### ML travel-time prediction
+
+Dijkstra chooses the route with the static weights above. `/travel-time` then sends that
+route's `segments` and the request's `departure_time` to the Python ML service
+(`ml/src/api.py`, `POST /predict`) and returns the model's prediction as `travel_time_seconds`.
+The call is made by `HttpTravelTimePredictor` (`backend/TravelTime.Api/TravelTimePredictor.cs`).
+
+The response says where the time came from:
+
+| `time_source` | `ml_model` | meaning |
+|---|---|---|
+| `"ml"` | e.g. `"mlp"` | predicted by the trained model for this departure time |
+| `"static"` | `null` | the ML service was unreachable, slow (5 s timeout) or returned an error; the route planner's static estimate is used, and the departure time has no effect |
+
+The ML service is optional: the API starts and answers without it. Its address is
+`ML_PREDICTION_URL` (default `http://localhost:8001`). To get ML predictions, train a model
+first (see [ml/README.md](ml/README.md)), then run, in a separate terminal:
+
+```bash
+cd ml/src
+source ../.venv/bin/activate
+uvicorn api:app --port 8001
+```
+
+Both sides use `osm_edges.fid` as the segment ID, so the list is passed on unchanged.
 
 ### Database integration tests
 

@@ -25,6 +25,19 @@ if (!double.TryParse(routingFallbackSpeed, NumberStyles.Float, CultureInfo.Invar
     || !double.IsFinite(fallbackSpeedKmh) || fallbackSpeedKmh <= 0)
     throw new InvalidOperationException("Set ROUTING_FALLBACK_SPEED_KMH to a finite number greater than zero.");
 
+// The Python ML service that predicts travel time from the route's segments (ml/src/api.py).
+// Optional: when it is not running, /travel-time falls back to the static estimate.
+var mlPredictionUrl = builder.Configuration["ML_PREDICTION_URL"] ?? "http://localhost:8001";
+if (!Uri.TryCreate(mlPredictionUrl.TrimEnd('/') + "/", UriKind.Absolute, out var mlBaseAddress))
+    throw new InvalidOperationException("ML_PREDICTION_URL must be an absolute URL, such as http://localhost:8001.");
+
+builder.Services.AddHttpClient<ITravelTimePredictor, HttpTravelTimePredictor>(client =>
+{
+    client.BaseAddress = mlBaseAddress;
+    // Keep the page responsive: a slow ML service should not hold up the answer for long.
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
 RoadGraphLoadResult loadedRoadGraph;
 await using (var dataSource = NpgsqlDataSource.Create(routingConnectionString))
 await using (var connection = await dataSource.OpenConnectionAsync())
@@ -70,7 +83,8 @@ app.MapGet("/snap", IResult (double lat, double lon, IRoadNetwork network) =>
 .Produces(StatusCodes.Status400BadRequest)
 .Produces(StatusCodes.Status404NotFound);
 
-app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network) =>
+app.MapPost("/travel-time", async Task<IResult> (TravelRequest request, IRoadNetwork network,
+    ITravelTimePredictor predictor, CancellationToken cancellationToken) =>
 {
     if (request.Origin is null || request.Destination is null)
         return TypedResults.BadRequest(new { Error = "origin og destination skal angives som { lat, lon }" });
@@ -82,11 +96,19 @@ app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network
     if (estimate is null)
         return TypedResults.UnprocessableEntity(new { Error = "No route found between these two points." });
 
+    // Dijkstra chose the route using the static weights; the ML model then predicts how long
+    // that route takes at the requested departure time. Without a prediction, keep the static time.
+    var prediction = estimate.Segments.Count > 0
+        ? await predictor.PredictAsync(estimate.Segments, request.DepartureTime, cancellationToken)
+        : null;
+
     return TypedResults.Ok(new TravelResponse(
-        TravelTimeSeconds: (int)Math.Round(estimate.TravelTimeSeconds),
+        TravelTimeSeconds: (int)Math.Round(prediction?.TravelTimeSeconds ?? estimate.TravelTimeSeconds),
         DistanceKm: Math.Round(estimate.DistanceKm, 2),
         Route: estimate.Points,
-        Segments: estimate.Segments));
+        Segments: estimate.Segments,
+        TimeSource: prediction is null ? "static" : "ml",
+        MlModel: prediction?.Model));
 })
 .Produces<TravelResponse>()
 .Produces(StatusCodes.Status400BadRequest)
@@ -95,8 +117,10 @@ app.MapPost("/travel-time", IResult (TravelRequest request, IRoadNetwork network
 app.Run();
 
 sealed record TravelRequest(Coordinate Origin, Coordinate Destination, DateTime DepartureTime);
+// TimeSource is "ml" when the ML service predicted TravelTimeSeconds (MlModel names the model),
+// or "static" when it is the route planner's own estimate (MlModel is null).
 sealed record TravelResponse(int TravelTimeSeconds, double DistanceKm, List<Coordinate> Route,
-    IReadOnlyList<RouteSegment> Segments);
+    IReadOnlyList<RouteSegment> Segments, string TimeSource, string? MlModel);
 sealed record Coordinate(double Lat, double Lon)
 {
     public bool IsValid() => Lat is >= -90 and <= 90 && Lon is >= -180 and <= 180;
