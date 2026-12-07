@@ -124,6 +124,13 @@
     {#if result}
       <p class="result"><strong>{Math.round(result.travel_time_seconds / 60)} min</strong>
         ({result.distance_km} km)</p>
+      <p class="source">
+        {#if result.time_source === 'ml'}
+          Predicted by the ML model ({result.ml_model}) for the chosen departure time.
+        {:else}
+          Static estimate: the ML service is not available, so the departure time is not used.
+        {/if}
+      </p>
     {/if}
   </section>
 
@@ -163,7 +170,8 @@
   button { padding: 0.5rem 0.9rem; cursor: pointer; }
   .secondary { background: none; }
   .error { color: crimson; }
-  .result { font-size: 1.2rem; }
+  .result { font-size: 1.2rem; margin-bottom: 0; }
+  .source { font-size: 0.85rem; color: #555; margin-top: 0.25rem; }
   .map-wrap { min-height: 400px; }
 
   @media (max-width: 700px) {

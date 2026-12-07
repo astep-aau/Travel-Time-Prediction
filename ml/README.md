@@ -26,7 +26,7 @@ cd ml
 .venv\Scripts\activate
 pip install -r requirements.txt
 cd src
-$env:PGPASSWORD = "<database password>"      # never commit it
+$env:PGPASSWORD = "<database password>"      # never commit it #export PGPASSWORD='your password'
 python data_access.py --check                # checks the database formats (seconds)
 python train.py --quick                      # small run to check that everything works (~5 min)
 python train.py                              # the real run

@@ -8,7 +8,17 @@ export type Coordinate = { lat: number; lon: number };
 export type Place = { name: string; location: Coordinate };
 export type Road = { id: string; name: string; points: Coordinate[] };
 export type SnapResult = { road_id: string; road_name: string; point: Coordinate; distance_m: number };
-export type TravelTimeResult = { travel_time_seconds: number; distance_km: number; route: Coordinate[] };
+export type RouteSegment = { segment_id: string; from_fraction: number; to_fraction: number };
+// time_source: 'ml' when the ML service predicted the time (ml_model names the model),
+// 'static' when the ML service was unavailable and the route planner's estimate is used.
+export type TravelTimeResult = {
+  travel_time_seconds: number;
+  distance_km: number;
+  route: Coordinate[];
+  segments: RouteSegment[];
+  time_source: 'ml' | 'static';
+  ml_model: string | null;
+};
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, init);
