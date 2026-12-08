@@ -24,12 +24,17 @@ from predict import TravelTimePredictor
 
 app = FastAPI(title="Travel time prediction (ML)")
 _predictor: Optional[TravelTimePredictor] = None
+NO_MODEL = "No trained model found. Run training first (python train.py, or docker compose run --rm ml-train)."
 
 
 def predictor() -> TravelTimePredictor:
+    """Loads the model set in models/LATEST on first use; 503 if none has been trained yet."""
     global _predictor
     if _predictor is None:
-        _predictor = TravelTimePredictor()
+        try:
+            _predictor = TravelTimePredictor()
+        except FileNotFoundError:
+            raise HTTPException(status_code=503, detail=NO_MODEL)
     return _predictor
 
 
@@ -46,7 +51,10 @@ class PredictRequest(BaseModel):
 
 @app.on_event("startup")
 def _load():
-    predictor()
+    try:
+        predictor()
+    except HTTPException:
+        print(NO_MODEL, flush=True)   # keep running; /health and /predict answer 503 until trained
 
 
 @app.get("/health")
