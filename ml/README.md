@@ -86,6 +86,44 @@ This source has not been tested on real rows yet, because the table was empty wh
 Check the first training run's `train.log`: the number of trips read and the cleaning counts should
 be in the same range as a run on `public.trajectories`.
 
+## Docker (plug and play)
+
+Everything above can also run in Docker, with no Python installation. The root
+`docker-compose.yml` has two services built from `ml/Dockerfile`:
+
+| service | what it does |
+|---|---|
+| `ml-train` | runs `train.py`; only starts when you ask for it |
+| `ml-api` | the prediction service on `http://localhost:8001` (what the backend calls) |
+
+Once, from the repository root:
+
+```powershell
+copy .env.example .env          # then write the database password after PGPASSWORD= in .env
+docker compose build            # builds the image (a few minutes the first time)
+```
+
+Train and start the service:
+
+```powershell
+docker compose run --rm ml-train python data_access.py --check   # database check (seconds)
+docker compose run --rm ml-train                                 # full training run
+docker compose run --rm ml-train python train.py --quick         # any train.py options work like this
+docker compose up -d ml-api                                      # start the prediction service
+docker compose restart ml-api                                    # after training, load the new model
+```
+
+* The aSTEP database must be running. In Docker Desktop, start only its `db` container: starting the
+  whole aSTEP group re-runs the data import, which takes a long time. The containers
+  reach it through `host.docker.internal:5432`, which is the same database pgAdmin uses. Settings
+  are in `.env` (see `.env.example`). `.env` is git-ignored, so the password never reaches GitHub.
+* Trained models and the data cache are saved in `ml/models/` on your own disk, exactly as with
+  local training. Models trained locally and models trained in Docker are interchangeable.
+* `ml-api` answers 503 with a short message until a model has been trained.
+* Training needs about 6-8 GB of RAM inside Docker. If it stops with an out-of-memory error, give
+  Docker more memory, or add `--max-trips 500000`.
+* After changing the ML code, run `docker compose build` again.
+
 ## Prediction service
 
 ```powershell

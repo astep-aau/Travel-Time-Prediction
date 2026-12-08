@@ -1,0 +1,32 @@
+# Travel time prediction: ML component (training and prediction service).
+#
+#   copy .env.example .env                 once; then put the database password in .env
+#   docker compose run --rm ml-train       train (add e.g. "python train.py --quick" to override)
+#   docker compose up -d ml-api            prediction service on http://localhost:8001
+#
+# The aSTEP database runs in its own Docker setup. These containers reach it through the
+# host's port 5432 (host.docker.internal = "the computer Docker runs on").
+# Trained models and the data cache are stored in ./ml/models on the host.
+
+services:
+  ml-train:
+    build: ./ml
+    image: travel-time-ml
+    command: ["python", "train.py"]
+    profiles: ["train"]            # only runs when asked for: docker compose run ml-train
+    environment:
+      PGPASSWORD: ${PGPASSWORD:-}
+      TTP_DB: "host=${DB_HOST:-host.docker.internal} port=${DB_PORT:-5432} dbname=${DB_NAME:-data} user=${DB_USER:-postgres}"
+    volumes:
+      - ./ml/models:/app/ml/models
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  ml-api:
+    build: ./ml
+    image: travel-time-ml
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./ml/models:/app/ml/models:ro
+    restart: unless-stopped
