@@ -4,7 +4,7 @@ using Npgsql;
 using TravelTime.PathFinding;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.WebHost.UseUrls("http://localhost:8000");
+builder.WebHost.UseUrls("http://0.0.0.0:8000");
 
 builder.Services.AddOpenApi();
 

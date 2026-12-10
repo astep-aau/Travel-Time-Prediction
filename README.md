@@ -9,6 +9,29 @@ Install [Node.js](https://nodejs.org/), [.NET 10 SDK](https://dotnet.microsoft.c
 
 The task installs the locked frontend packages with `npm ci`, restores the .NET packages, and creates `ml/.venv` with the Python dependencies.
 
+## Run the application with Docker
+
+With Docker Desktop running and the aSTEP database available, copy `.env.example` to
+`.env` and set `PGPASSWORD` to the database password. The default database connection
+targets `host.docker.internal:5432`; override `DB_HOST`, `DB_PORT`, `DB_NAME`, and
+`DB_USER` in `.env` if needed.
+
+From the repository root, build and start the frontend, API, and ML prediction service:
+
+```bash
+docker compose up --build
+```
+
+Open the frontend at <http://localhost:5173>. The API is available at
+<http://localhost:8000>, and the ML service at <http://localhost:8001>. The API loads
+the road graph at startup, so it will not become available until it can connect to the
+aSTEP database. The aSTEP database itself is not part of this Compose project.
+
+The ML service needs a trained model in `ml/models/` to return predictions; otherwise
+the API uses its static travel-time estimate. To change the frontend's API address,
+set `VITE_API_URL` in `.env` and rebuild the frontend with
+`docker compose build frontend`.
+
 ## Route planning and the aSTEP database
 
 `PostgresRoadGraphLoader` reads the aSTEP PostgreSQL/PostGIS database into a `RoadGraph`.

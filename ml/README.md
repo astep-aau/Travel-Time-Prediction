@@ -88,8 +88,9 @@ be in the same range as a run on `public.trajectories`.
 
 ## Docker (plug and play)
 
-Everything above can also run in Docker, with no Python installation. The root
-`docker-compose.yml` has two services built from `ml/Dockerfile`:
+The ML services can run in Docker, with no Python installation. The root
+`docker-compose.yml` also defines the frontend and backend; these two services are built
+from `ml/Dockerfile`:
 
 | service | what it does |
 |---|---|
@@ -100,7 +101,7 @@ Once, from the repository root:
 
 ```powershell
 copy .env.example .env          # then write the database password after PGPASSWORD= in .env
-docker compose build            # builds the image (a few minutes the first time)
+docker compose build ml-train ml-api  # builds the ML image (a few minutes the first time)
 ```
 
 Train and start the service:
@@ -122,7 +123,7 @@ docker compose restart ml-api                                    # after trainin
 * `ml-api` answers 503 with a short message until a model has been trained.
 * Training needs about 6-8 GB of RAM inside Docker. If it stops with an out-of-memory error, give
   Docker more memory, or add `--max-trips 500000`.
-* After changing the ML code, run `docker compose build` again.
+* After changing the ML code, run `docker compose build ml-train ml-api` again.
 
 ## Prediction service
 
