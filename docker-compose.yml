@@ -9,6 +9,27 @@
 # Trained models and the data cache are stored in ./ml/models on the host.
 
 services:
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      ROUTING_CONNECTION_STRING: "Host=${DB_HOST:-host.docker.internal};Port=${DB_PORT:-5432};Database=${DB_NAME:-data};Username=${DB_USER:-postgres};Password=${PGPASSWORD:?Set PGPASSWORD in .env}"
+      ROUTING_FALLBACK_SPEED_KMH: ${ROUTING_FALLBACK_SPEED_KMH:-36}
+      ML_PREDICTION_URL: http://ml-api:8001
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
   ml-train:
     build: ./ml
     image: travel-time-ml
